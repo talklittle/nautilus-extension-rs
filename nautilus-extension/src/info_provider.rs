@@ -120,6 +120,16 @@ pub struct UpdateFileInfoOperationHandle {
     pub skip_response: bool,
 }
 
+type SharedOperationHandle = Arc<Mutex<UpdateFileInfoOperationHandle>>;
+
+/// Frees the handle given to Nautilus in update_file_info.
+///
+/// Call once per update, on the main thread, when the update is cancelled or
+/// completed: Nautilus does not pass the handle back after either.
+unsafe fn free_operation_handle(handle: *mut NautilusOperationHandle) {
+    drop(Box::from_raw(handle as *mut SharedOperationHandle));
+}
+
 /// An update in flight: the provider fills in `file_info` on a worker thread,
 /// then `finish` reports the result to Nautilus on the main thread.
 struct PendingUpdate {
@@ -127,7 +137,7 @@ struct PendingUpdate {
     provider: *mut NautilusInfoProvider,
     update_complete: *mut GClosure,
     handle: *mut NautilusOperationHandle,
-    state: Arc<Mutex<UpdateFileInfoOperationHandle>>,
+    state: SharedOperationHandle,
 }
 
 unsafe impl Send for PendingUpdate {}
@@ -153,25 +163,36 @@ impl PendingUpdate {
         }
     }
 
-    unsafe fn finish(self) {
-        if !self.state.lock().unwrap().skip_response {
-            for (attr_name, attr_value) in &self.file_info.attributes {
-                let attr_name_c = to_cstring(attr_name);
-                let attr_value_c = to_cstring(attr_value);
+    fn is_cancelled(&self) -> bool {
+        self.state.lock().unwrap().skip_response
+    }
 
-                nautilus_file_info_add_string_attribute(
-                    self.file_info.raw_file_info,
-                    attr_name_c.as_ptr(),
-                    attr_value_c.as_ptr(),
-                );
+    unsafe fn finish(self) {
+        for (attr_name, attr_value) in &self.file_info.attributes {
+            // Check before every attribute, because adding an attribute runs signal
+            // handlers that can cancel this update, which frees `self.handle`.
+            if self.is_cancelled() {
+                break;
             }
 
+            let attr_name_c = to_cstring(attr_name);
+            let attr_value_c = to_cstring(attr_value);
+
+            nautilus_file_info_add_string_attribute(
+                self.file_info.raw_file_info,
+                attr_name_c.as_ptr(),
+                attr_value_c.as_ptr(),
+            );
+        }
+
+        if !self.is_cancelled() {
             nautilus_info_provider_update_complete_invoke(
                 self.update_complete,
                 self.provider,
                 self.handle,
                 NautilusOperationResult::NautilusOperationComplete,
             );
+            free_operation_handle(self.handle);
         }
 
         g_closure_unref(self.update_complete);
@@ -248,11 +269,9 @@ macro_rules! info_provider_iface {
             _provider: *mut NautilusInfoProvider,
             handle: *mut NautilusOperationHandle,
         ) {
-            use std::sync::{Arc, Mutex};
-
-            let handle = handle as *mut Arc<Mutex<UpdateFileInfoOperationHandle>>;
-            let mut my_handle = (*handle).lock().unwrap();
-            my_handle.skip_response = true;
+            let state = &*(handle as *const SharedOperationHandle);
+            state.lock().unwrap().skip_response = true;
+            free_operation_handle(handle);
         }
 
         pub fn $set_rust_provider(info_provider: Box<dyn InfoProvider>) {
