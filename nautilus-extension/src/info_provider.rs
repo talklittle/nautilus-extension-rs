@@ -1,5 +1,6 @@
+use crate::glib_ffi::g_free;
 use crate::glib_ffi::gpointer;
-use crate::gobject_ffi::{g_closure_ref, GClosure};
+use crate::gobject_ffi::{g_closure_ref, g_object_ref, g_object_unref, GClosure, GObject};
 use crate::nautilus_ffi::nautilus_file_info_invalidate_extension_info;
 use crate::nautilus_ffi::{
     nautilus_file_info_add_string_attribute, nautilus_file_info_get_uri,
@@ -8,6 +9,7 @@ use crate::nautilus_ffi::{
 use crate::nautilus_ffi::{
     NautilusFileInfo, NautilusInfoProvider, NautilusOperationHandle, NautilusOperationResult,
 };
+use libc::c_char;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +20,7 @@ pub trait InfoProvider: Send + Sync {
     fn update_file_info(&self, file_info: &mut FileInfo);
 }
 
-#[derive(Clone)]
+#[non_exhaustive]
 pub struct FileInfo {
     pub raw_file_info: *mut NautilusFileInfo,
     pub attributes: HashMap<String, String>,
@@ -26,8 +28,29 @@ pub struct FileInfo {
 
 unsafe impl Send for FileInfo {}
 
+impl Clone for FileInfo {
+    fn clone(&self) -> FileInfo {
+        let mut file_info = FileInfo::new(self.raw_file_info);
+        file_info.attributes = self.attributes.clone();
+        file_info
+    }
+}
+
+impl Drop for FileInfo {
+    fn drop(&mut self) {
+        unsafe {
+            g_object_unref(self.raw_file_info as *mut GObject);
+        }
+    }
+}
+
 impl FileInfo {
+    /// Takes its own reference on `raw_file_info`, so the `FileInfo` stays valid
+    /// after Nautilus releases the pointer it passed in.
     pub fn new(raw_file_info: *mut NautilusFileInfo) -> FileInfo {
+        unsafe {
+            g_object_ref(raw_file_info as *mut GObject);
+        }
         FileInfo {
             raw_file_info,
             attributes: HashMap::new(),
@@ -35,21 +58,11 @@ impl FileInfo {
     }
 
     pub fn get_uri(&self) -> String {
-        let raw_file_info = &self.raw_file_info;
-        unsafe {
-            CStr::from_ptr(nautilus_file_info_get_uri(*raw_file_info))
-                .to_string_lossy()
-                .into_owned()
-        }
+        unsafe { string_from_g_string(nautilus_file_info_get_uri(self.raw_file_info)) }
     }
 
     pub fn get_uri_scheme(&self) -> String {
-        let raw_file_info = &self.raw_file_info;
-        unsafe {
-            CStr::from_ptr(nautilus_file_info_get_uri_scheme(*raw_file_info))
-                .to_string_lossy()
-                .into_owned()
-        }
+        unsafe { string_from_g_string(nautilus_file_info_get_uri_scheme(self.raw_file_info)) }
     }
 
     pub fn invalidate_extension_info(&self) {
@@ -62,6 +75,16 @@ impl FileInfo {
         self.attributes.insert(name.to_string(), value.to_string());
         self
     }
+}
+
+/// Copies and frees a string allocated by GLib. Returns an empty string for NULL.
+unsafe fn string_from_g_string(g_string: *mut c_char) -> String {
+    if g_string.is_null() {
+        return String::new();
+    }
+    let string = CStr::from_ptr(g_string).to_string_lossy().into_owned();
+    g_free(g_string as gpointer);
+    string
 }
 
 pub struct UpdateFileInfoOperationHandle {
