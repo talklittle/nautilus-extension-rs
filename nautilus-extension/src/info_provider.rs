@@ -16,7 +16,7 @@ use crate::nautilus_ffi::{
 use crate::nautilus_ffi::{
     NautilusFileInfo, NautilusInfoProvider, NautilusOperationHandle, NautilusOperationResult,
 };
-use crate::translate::to_cstring;
+use crate::translate::{catch_panic, lock, to_cstring};
 use libc::c_char;
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -138,6 +138,7 @@ struct PendingUpdate {
     update_complete: *mut GClosure,
     handle: *mut NautilusOperationHandle,
     state: SharedOperationHandle,
+    failed: bool,
 }
 
 unsafe impl Send for PendingUpdate {}
@@ -164,33 +165,38 @@ impl PendingUpdate {
     }
 
     fn is_cancelled(&self) -> bool {
-        self.state.lock().unwrap().skip_response
+        lock(&self.state).skip_response
     }
 
     unsafe fn finish(self) {
-        for (attr_name, attr_value) in &self.file_info.attributes {
-            // Check before every attribute, because adding an attribute runs signal
-            // handlers that can cancel this update, which frees `self.handle`.
-            if self.is_cancelled() {
-                break;
+        let result = if self.failed {
+            NautilusOperationResult::NautilusOperationFailed
+        } else {
+            for (attr_name, attr_value) in &self.file_info.attributes {
+                // Check before every attribute, because adding an attribute runs signal
+                // handlers that can cancel this update, which frees `self.handle`.
+                if self.is_cancelled() {
+                    break;
+                }
+
+                let attr_name_c = to_cstring(attr_name);
+                let attr_value_c = to_cstring(attr_value);
+
+                nautilus_file_info_add_string_attribute(
+                    self.file_info.raw_file_info,
+                    attr_name_c.as_ptr(),
+                    attr_value_c.as_ptr(),
+                );
             }
-
-            let attr_name_c = to_cstring(attr_name);
-            let attr_value_c = to_cstring(attr_value);
-
-            nautilus_file_info_add_string_attribute(
-                self.file_info.raw_file_info,
-                attr_name_c.as_ptr(),
-                attr_value_c.as_ptr(),
-            );
-        }
+            NautilusOperationResult::NautilusOperationComplete
+        };
 
         if !self.is_cancelled() {
             nautilus_info_provider_update_complete_invoke(
                 self.update_complete,
                 self.provider,
                 self.handle,
-                NautilusOperationResult::NautilusOperationComplete,
+                result,
             );
             free_operation_handle(self.handle);
         }
@@ -229,10 +235,11 @@ macro_rules! info_provider_iface {
 
             let file_info = FileInfo::new(file);
 
-            let should_update_file_info = match *$rust_provider.lock().unwrap() {
+            let should_update_file_info = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.should_update_file_info(&file_info),
                 None => false,
-            };
+            })
+            .unwrap_or(false);
 
             if !should_update_file_info {
                 return NautilusOperationResult::NautilusOperationComplete;
@@ -249,12 +256,17 @@ macro_rules! info_provider_iface {
                 update_complete: g_closure_ref(update_complete),
                 handle: *handle,
                 state,
+                failed: false,
             };
 
             thread::spawn(move || {
-                if let Some(ref p) = *$rust_provider.lock().unwrap() {
-                    p.update_file_info(&mut pending.file_info);
-                }
+                let updated = catch_panic(|| {
+                    if let Some(ref p) = *lock(&$rust_provider) {
+                        p.update_file_info(&mut pending.file_info);
+                    }
+                });
+                pending.failed = updated.is_none();
+                // Always finish, so Nautilus is not left waiting on this file.
                 pending.finish_on_main_thread();
             });
 
@@ -270,12 +282,12 @@ macro_rules! info_provider_iface {
             handle: *mut NautilusOperationHandle,
         ) {
             let state = &*(handle as *const SharedOperationHandle);
-            state.lock().unwrap().skip_response = true;
+            lock(state).skip_response = true;
             free_operation_handle(handle);
         }
 
         pub fn $set_rust_provider(info_provider: Box<dyn InfoProvider>) {
-            *$rust_provider.lock().unwrap() = Some(info_provider);
+            *lock(&$rust_provider) = Some(info_provider);
         }
 
         lazy_static! {

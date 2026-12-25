@@ -2,7 +2,7 @@ use crate::glib_ffi::{g_list_append, gpointer, GList};
 use crate::gtk_ffi::GtkWidget;
 use crate::info_provider::FileInfo;
 use crate::nautilus_ffi::{nautilus_property_page_new, NautilusPropertyPageProvider};
-use crate::translate::{file_info_vec_from_g_list, to_cstring};
+use crate::translate::{catch_panic, file_info_vec_from_g_list, lock, to_cstring};
 use libc::c_void;
 use std::borrow::Cow;
 use std::ffi::CString;
@@ -55,10 +55,11 @@ macro_rules! property_page_provider_iface {
         ) -> *mut GList {
             let mut pages_g_list = ptr::null_mut();
 
-            let pages = match *$rust_provider.lock().unwrap() {
+            let pages = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.get_pages(&file_info_vec_from_g_list(raw_files)),
                 None => Vec::new(),
-            };
+            })
+            .unwrap_or_default();
 
             for page in pages {
                 let name = to_cstring(&page.name as &str).into_raw();
@@ -78,7 +79,7 @@ macro_rules! property_page_provider_iface {
         }
 
         pub fn $set_rust_provider(page_provider: Box<dyn PropertyPageProvider>) {
-            *$rust_provider.lock().unwrap() = Some(page_provider);
+            *lock(&$rust_provider) = Some(page_provider);
         }
 
         lazy_static! {

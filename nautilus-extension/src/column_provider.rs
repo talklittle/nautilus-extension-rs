@@ -48,17 +48,18 @@ macro_rules! column_provider_iface {
         pub extern "C" fn $get_columns_fn(_provider: gpointer) -> *mut GList {
             use crate::glib_ffi::g_list_append;
             use crate::nautilus_ffi::nautilus_column_new;
-            use crate::translate::to_cstring;
+            use crate::translate::{catch_panic, lock, to_cstring};
             use libc::c_void;
             use std::ffi::CString;
             use std::ptr;
 
             let mut columns_g_list = ptr::null_mut();
 
-            let columns = match *$rust_provider.lock().unwrap() {
+            let columns = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.get_columns(),
                 None => Vec::new(),
-            };
+            })
+            .unwrap_or_default();
 
             for column in columns {
                 let name = to_cstring(&column.name as &str).into_raw();
@@ -82,7 +83,7 @@ macro_rules! column_provider_iface {
         }
 
         pub fn $set_rust_provider(column_provider: Box<dyn ColumnProvider>) {
-            *$rust_provider.lock().unwrap() = Some(column_provider);
+            *crate::translate::lock(&$rust_provider) = Some(column_provider);
         }
 
         lazy_static! {

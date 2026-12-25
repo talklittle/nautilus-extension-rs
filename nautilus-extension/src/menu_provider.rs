@@ -12,7 +12,7 @@ use crate::nautilus_ffi::{
 use crate::nautilus_ffi::{
     NautilusFileInfo, NautilusMenu, NautilusMenuItem, NautilusMenuProviderIface,
 };
-use crate::translate::{file_info_vec_from_g_list, to_cstring};
+use crate::translate::{catch_panic, file_info_vec_from_g_list, lock, to_cstring};
 use libc::c_void;
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
@@ -201,10 +201,11 @@ macro_rules! menu_provider_iface {
 
             let files_vec = file_info_vec_from_g_list(files);
 
-            let file_items: Vec<MenuItem> = match *$rust_provider.lock().unwrap() {
+            let file_items: Vec<MenuItem> = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.get_file_items(window, &files_vec),
                 None => Vec::new(),
-            };
+            })
+            .unwrap_or_default();
 
             // dummy top-level Menu for easy recursion
             let top_menu = Menu {
@@ -226,10 +227,11 @@ macro_rules! menu_provider_iface {
 
             let file_info = FileInfo::new(current_folder);
 
-            let file_items: Vec<MenuItem> = match *$rust_provider.lock().unwrap() {
+            let file_items: Vec<MenuItem> = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.get_background_items(window, &file_info),
                 None => Vec::new(),
-            };
+            })
+            .unwrap_or_default();
 
             // dummy top-level Menu for easy recursion
             let top_menu = Menu {
@@ -240,7 +242,7 @@ macro_rules! menu_provider_iface {
         }
 
         pub fn $set_rust_provider(menu_provider: Box<dyn MenuProvider>) {
-            *$rust_provider.lock().unwrap() = Some(menu_provider);
+            *lock(&$rust_provider) = Some(menu_provider);
         }
 
         lazy_static! {

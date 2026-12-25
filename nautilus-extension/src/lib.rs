@@ -59,11 +59,12 @@ macro_rules! nautilus_menu_item_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {
         #[no_mangle]
         pub unsafe extern "C" fn $extern_fn(_nautilusmenuitem: *mut GObject, user_data: gpointer) {
+            use std::panic;
             use $crate::info_provider::FileInfo;
 
-            // Borrow: the signal handler owns `user_data` and may call this again.
-            let files = &*(user_data as *const Vec<FileInfo>);
-            $safe_fn(files.clone());
+            let files = Box::from_raw(user_data as *mut Vec<FileInfo>);
+            // Catch a panic here, because a panic must not unwind into Nautilus.
+            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| $safe_fn(*files)));
         }
     };
 }
@@ -73,11 +74,12 @@ macro_rules! nautilus_menu_background_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {
         #[no_mangle]
         pub unsafe extern "C" fn $extern_fn(_nautilusmenuitem: *mut GObject, user_data: gpointer) {
+            use std::panic;
             use $crate::info_provider::FileInfo;
 
-            // Borrow: the signal handler owns `user_data` and may call this again.
-            let file = &*(user_data as *const FileInfo);
-            $safe_fn(file.clone());
+            let file = Box::from_raw(user_data as *mut FileInfo);
+            // Catch a panic here, because a panic must not unwind into Nautilus.
+            let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| $safe_fn(*file)));
         }
     };
 }
