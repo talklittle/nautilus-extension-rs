@@ -1,5 +1,8 @@
 use crate::glib_ffi::{g_list_append, gpointer, GList};
-use crate::gobject_ffi::{g_signal_connect_data, GObject};
+use crate::gobject_ffi::{
+    g_object_unref, g_signal_connect_data, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
+    GClosure, GObject, GWeakRef,
+};
 use crate::gtk_ffi::GtkWidget;
 use crate::info_provider::FileInfo;
 use crate::nautilus_ffi::{
@@ -12,9 +15,11 @@ use crate::nautilus_ffi::{
 use crate::translate::file_info_vec_from_g_list;
 use libc::c_void;
 use std::borrow::Cow;
+use std::cell::UnsafeCell;
 use std::ffi::CString;
 use std::mem;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -46,7 +51,7 @@ impl Menu {
         }
     }
 
-    fn to_g_list(&self, files_user_data: *mut c_void) -> *mut GList {
+    fn to_g_list(&self, files: &Rc<MenuFiles>) -> *mut GList {
         let mut raw_file_items: *mut GList = ptr::null_mut();
 
         for menu_item in &self.menu_items {
@@ -64,14 +69,12 @@ impl Menu {
 
                 let submenu = &menu_item.submenu;
                 match *submenu {
-                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files_user_data),
+                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files),
                     None => (),
                 }
 
                 match menu_item.activate_fn {
-                    Some(activate_fn) => {
-                        connect_activate_signal(raw_menuitem, activate_fn, files_user_data)
-                    }
+                    Some(activate_fn) => connect_activate_signal(raw_menuitem, activate_fn, files),
                     None => (),
                 }
 
@@ -88,7 +91,7 @@ impl Menu {
         raw_file_items
     }
 
-    fn to_raw(&self, files_user_data: *mut c_void) -> *mut NautilusMenu {
+    fn to_raw(&self, files: &Rc<MenuFiles>) -> *mut NautilusMenu {
         let raw_menu = unsafe { nautilus_menu_new() };
 
         let menu_items = &self.menu_items;
@@ -108,14 +111,12 @@ impl Menu {
 
                 let submenu = &menu_item.submenu;
                 match *submenu {
-                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files_user_data),
+                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files),
                     None => (),
                 }
 
                 match menu_item.activate_fn {
-                    Some(activate_fn) => {
-                        connect_activate_signal(raw_menuitem, activate_fn, files_user_data)
-                    }
+                    Some(activate_fn) => connect_activate_signal(raw_menuitem, activate_fn, files),
                     None => (),
                 }
 
@@ -126,6 +127,9 @@ impl Menu {
                 if !raw_icon.is_null() {
                     let _ = CString::from_raw(raw_icon);
                 }
+
+                // Release the creation reference: the menu took its own in append_item.
+                g_object_unref(raw_menuitem as *mut GObject);
             }
         }
 
@@ -161,6 +165,8 @@ impl MenuItem {
         self
     }
 
+    /// `activate_cb` must free its `user_data` with `Box::from_raw`. The `user_data` is a
+    /// `Box<Vec<FileInfo>>` for file items, and a `Box<FileInfo>` for background items.
     pub fn set_activate_cb(
         &mut self,
         activate_cb: unsafe extern "C" fn(*mut GObject, gpointer),
@@ -205,7 +211,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(Box::into_raw(Box::new(files_vec)) as *mut c_void)
+            top_menu.to_g_list(&Rc::new(MenuFiles::selection(&files_vec)))
         }
 
         #[no_mangle]
@@ -230,7 +236,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(Box::into_raw(Box::new(file_info)) as *mut c_void)
+            top_menu.to_g_list(&Rc::new(MenuFiles::folder(&file_info)))
         }
 
         pub fn $set_rust_provider(menu_provider: Box<dyn MenuProvider>) {
@@ -243,31 +249,123 @@ macro_rules! menu_provider_iface {
     };
 }
 
-fn process_submenu(
-    raw_menuitem: *mut NautilusMenuItem,
-    submenu: &Menu,
-    files_user_data: *mut c_void,
-) {
-    let raw_submenu = submenu.to_raw(files_user_data);
-    unsafe {
-        nautilus_menu_item_set_submenu(raw_menuitem, raw_submenu);
+/// Boxes the GWeakRef, because GLib requires a GWeakRef to stay at one address.
+struct WeakFileInfo(Box<UnsafeCell<GWeakRef>>);
+
+impl WeakFileInfo {
+    fn new(file_info: &FileInfo) -> WeakFileInfo {
+        unsafe {
+            let weak_ref = Box::new(UnsafeCell::new(mem::zeroed()));
+            g_weak_ref_init(weak_ref.get(), file_info.raw_file_info as *mut GObject);
+            WeakFileInfo(weak_ref)
+        }
+    }
+
+    /// Returns `None` if Nautilus has released the file.
+    fn upgrade(&self) -> Option<FileInfo> {
+        unsafe {
+            let object = g_weak_ref_get(self.0.get());
+            if object.is_null() {
+                return None;
+            }
+            let file_info = FileInfo::new(object as *mut NautilusFileInfo);
+            // Release the reference from g_weak_ref_get: the FileInfo took its own.
+            g_object_unref(object);
+            Some(file_info)
+        }
     }
 }
 
+impl Drop for WeakFileInfo {
+    fn drop(&mut self) {
+        unsafe {
+            g_weak_ref_clear(self.0.get());
+        }
+    }
+}
+
+/// The files a menu acts on.
+///
+/// Holds weak references, because Nautilus never frees submenu items, so strong
+/// references in a submenu item's activate handler would never be released.
+enum MenuFiles {
+    Selection(Vec<WeakFileInfo>),
+    Folder(WeakFileInfo),
+}
+
+impl MenuFiles {
+    fn selection(files: &[FileInfo]) -> MenuFiles {
+        MenuFiles::Selection(files.iter().map(WeakFileInfo::new).collect())
+    }
+
+    fn folder(folder: &FileInfo) -> MenuFiles {
+        MenuFiles::Folder(WeakFileInfo::new(folder))
+    }
+
+    /// Allocates the `user_data` that one call of an activate callback frees.
+    /// Returns `None` if Nautilus has released all of the files.
+    fn to_user_data(&self) -> Option<gpointer> {
+        match self {
+            MenuFiles::Selection(files) => {
+                let files: Vec<FileInfo> = files.iter().filter_map(WeakFileInfo::upgrade).collect();
+                if files.is_empty() {
+                    return None;
+                }
+                Some(Box::into_raw(Box::new(files)) as gpointer)
+            }
+            MenuFiles::Folder(folder) => {
+                let folder = folder.upgrade()?;
+                Some(Box::into_raw(Box::new(folder)) as gpointer)
+            }
+        }
+    }
+}
+
+fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &Rc<MenuFiles>) {
+    let raw_submenu = submenu.to_raw(files);
+    unsafe {
+        nautilus_menu_item_set_submenu(raw_menuitem, raw_submenu);
+        // Release the creation reference: the item took its own in set_submenu.
+        g_object_unref(raw_submenu as *mut GObject);
+    }
+}
+
+struct ActivateHandler {
+    activate_fn: unsafe extern "C" fn(*mut GObject, gpointer),
+    files: Rc<MenuFiles>,
+}
+
+/// Calls `activate_fn` with newly allocated `user_data` on each activation, because
+/// the callback frees its `user_data` and the item can be activated any number of times.
 fn connect_activate_signal(
     raw_menuitem: *mut NautilusMenuItem,
     activate_fn: unsafe extern "C" fn(*mut GObject, gpointer),
-    data: gpointer,
+    files: &Rc<MenuFiles>,
 ) {
+    unsafe extern "C" fn on_activate(raw_menuitem: *mut GObject, handler: gpointer) {
+        let handler = &*(handler as *const ActivateHandler);
+        if let Some(user_data) = handler.files.to_user_data() {
+            (handler.activate_fn)(raw_menuitem, user_data);
+        }
+    }
+
+    unsafe extern "C" fn drop_handler(handler: gpointer, _closure: *mut GClosure) {
+        drop(Box::from_raw(handler as *mut ActivateHandler));
+    }
+
     let activate_name = CString::new("activate").unwrap().into_raw();
+    let handler = Box::into_raw(Box::new(ActivateHandler {
+        activate_fn,
+        files: files.clone(),
+    }));
 
     unsafe {
         g_signal_connect_data(
             raw_menuitem as *mut GObject,
             activate_name,
-            Some(mem::transmute(activate_fn as *mut c_void)),
-            data as *mut c_void,
-            None,
+            Some(mem::transmute(on_activate as *mut c_void)),
+            handler as *mut c_void,
+            Some(drop_handler),
             0,
         );
 

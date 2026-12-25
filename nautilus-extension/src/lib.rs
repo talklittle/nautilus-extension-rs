@@ -59,11 +59,11 @@ macro_rules! nautilus_menu_item_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {
         #[no_mangle]
         pub unsafe extern "C" fn $extern_fn(_nautilusmenuitem: *mut GObject, user_data: gpointer) {
-            use std::mem;
             use $crate::info_provider::FileInfo;
 
-            let files: Box<Vec<FileInfo>> = Box::from_raw(mem::transmute(user_data));
-            $safe_fn(*files);
+            // Borrow: the signal handler owns `user_data` and may call this again.
+            let files = &*(user_data as *const Vec<FileInfo>);
+            $safe_fn(files.clone());
         }
     };
 }
@@ -73,11 +73,11 @@ macro_rules! nautilus_menu_background_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {
         #[no_mangle]
         pub unsafe extern "C" fn $extern_fn(_nautilusmenuitem: *mut GObject, user_data: gpointer) {
-            use std::mem;
             use $crate::info_provider::FileInfo;
 
-            let file: Box<FileInfo> = Box::from_raw(mem::transmute(user_data));
-            $safe_fn(*file);
+            // Borrow: the signal handler owns `user_data` and may call this again.
+            let file = &*(user_data as *const FileInfo);
+            $safe_fn(file.clone());
         }
     };
 }
