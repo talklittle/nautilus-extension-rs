@@ -12,7 +12,7 @@ use crate::nautilus_ffi::{
 use crate::nautilus_ffi::{
     NautilusFileInfo, NautilusMenu, NautilusMenuItem, NautilusMenuProviderIface,
 };
-use crate::translate::file_info_vec_from_g_list;
+use crate::translate::{file_info_vec_from_g_list, to_cstring};
 use libc::c_void;
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
@@ -55,11 +55,11 @@ impl Menu {
         let mut raw_file_items: *mut GList = ptr::null_mut();
 
         for menu_item in &self.menu_items {
-            let raw_name = CString::new(&menu_item.name as &str).unwrap().into_raw();
-            let raw_label = CString::new(&menu_item.label as &str).unwrap().into_raw();
-            let raw_tip = CString::new(&menu_item.tip as &str).unwrap().into_raw();
+            let raw_name = to_cstring(&menu_item.name as &str).into_raw();
+            let raw_label = to_cstring(&menu_item.label as &str).into_raw();
+            let raw_tip = to_cstring(&menu_item.tip as &str).into_raw();
             let raw_icon = match menu_item.icon {
-                Some(ref ic) => CString::new(ic as &str).unwrap().into_raw(),
+                Some(ref ic) => to_cstring(ic as &str).into_raw(),
                 None => ptr::null_mut(),
             };
 
@@ -97,11 +97,11 @@ impl Menu {
         let menu_items = &self.menu_items;
 
         for menu_item in menu_items {
-            let raw_name = CString::new(&menu_item.name as &str).unwrap().into_raw();
-            let raw_label = CString::new(&menu_item.label as &str).unwrap().into_raw();
-            let raw_tip = CString::new(&menu_item.tip as &str).unwrap().into_raw();
+            let raw_name = to_cstring(&menu_item.name as &str).into_raw();
+            let raw_label = to_cstring(&menu_item.label as &str).into_raw();
+            let raw_tip = to_cstring(&menu_item.tip as &str).into_raw();
             let raw_icon = match menu_item.icon {
-                Some(ref icon) => CString::new(icon as &str).unwrap().into_raw(),
+                Some(ref icon) => to_cstring(icon as &str).into_raw(),
                 None => ptr::null_mut(),
             };
 

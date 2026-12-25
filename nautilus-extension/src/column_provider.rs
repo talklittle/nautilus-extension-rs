@@ -48,6 +48,7 @@ macro_rules! column_provider_iface {
         pub extern "C" fn $get_columns_fn(_provider: gpointer) -> *mut GList {
             use crate::glib_ffi::g_list_append;
             use crate::nautilus_ffi::nautilus_column_new;
+            use crate::translate::to_cstring;
             use libc::c_void;
             use std::ffi::CString;
             use std::ptr;
@@ -60,12 +61,10 @@ macro_rules! column_provider_iface {
             };
 
             for column in columns {
-                let name = CString::new(&column.name as &str).unwrap().into_raw();
-                let attribute = CString::new(&column.attribute as &str).unwrap().into_raw();
-                let label = CString::new(&column.label as &str).unwrap().into_raw();
-                let description = CString::new(&column.description as &str)
-                    .unwrap()
-                    .into_raw();
+                let name = to_cstring(&column.name as &str).into_raw();
+                let attribute = to_cstring(&column.attribute as &str).into_raw();
+                let label = to_cstring(&column.label as &str).into_raw();
+                let description = to_cstring(&column.description as &str).into_raw();
 
                 unsafe {
                     let column_c = nautilus_column_new(name, attribute, label, description);

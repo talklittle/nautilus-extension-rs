@@ -24,9 +24,9 @@ use crate::property_page_provider::{
     property_page_provider_iface_externs, rust_property_page_provider_setters,
     take_next_property_page_provider_iface_index, PropertyPageProvider,
 };
+use crate::translate::to_cstring;
 use libc::c_char;
 use std::borrow::Cow;
-use std::ffi::CString;
 use std::mem;
 use std::ptr;
 
@@ -156,7 +156,7 @@ impl NautilusModule {
     }
 
     pub fn register(&self) -> GType {
-        let name = CString::new(&self.name as &str).unwrap();
+        let name = to_cstring(&self.name as &str);
 
         let info = GTypeInfo {
             class_size: mem::size_of::<NautilusExtensionClass>() as u16,

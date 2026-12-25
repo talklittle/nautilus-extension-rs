@@ -1,17 +1,25 @@
-use crate::glib_ffi::g_free;
 use crate::glib_ffi::gpointer;
-use crate::gobject_ffi::{g_closure_ref, g_object_ref, g_object_unref, GClosure, GObject};
-use crate::nautilus_ffi::nautilus_file_info_invalidate_extension_info;
+use crate::glib_ffi::{
+    g_free, g_idle_add_full, g_main_context_default, g_main_context_is_owner, gboolean, GFALSE,
+    G_PRIORITY_DEFAULT, G_SOURCE_REMOVE,
+};
+use crate::gobject_ffi::{
+    g_closure_ref, g_closure_unref, g_object_ref, g_object_unref, GClosure, GObject,
+};
 use crate::nautilus_ffi::{
     nautilus_file_info_add_string_attribute, nautilus_file_info_get_uri,
     nautilus_file_info_get_uri_scheme,
 };
 use crate::nautilus_ffi::{
+    nautilus_file_info_invalidate_extension_info, nautilus_info_provider_update_complete_invoke,
+};
+use crate::nautilus_ffi::{
     NautilusFileInfo, NautilusInfoProvider, NautilusOperationHandle, NautilusOperationResult,
 };
+use crate::translate::to_cstring;
 use libc::c_char;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -24,22 +32,42 @@ pub trait InfoProvider: Send + Sync {
 pub struct FileInfo {
     pub raw_file_info: *mut NautilusFileInfo,
     pub attributes: HashMap<String, String>,
+    /// The pointer that `new` took a reference on. Drop releases this pointer,
+    /// because a provider can reassign the public `raw_file_info`.
+    referenced_file_info: *mut NautilusFileInfo,
 }
 
 unsafe impl Send for FileInfo {}
 
 impl Clone for FileInfo {
     fn clone(&self) -> FileInfo {
-        let mut file_info = FileInfo::new(self.raw_file_info);
+        let mut file_info = FileInfo::new(self.referenced_file_info);
+        file_info.raw_file_info = self.raw_file_info;
         file_info.attributes = self.attributes.clone();
         file_info
     }
 }
 
 impl Drop for FileInfo {
+    /// Releases the reference on the main thread, because releasing the last reference
+    /// finalizes the Nautilus file, and Nautilus finalizes files without locking.
     fn drop(&mut self) {
+        unsafe extern "C" fn unref(raw_file_info: gpointer) -> gboolean {
+            g_object_unref(raw_file_info as *mut GObject);
+            G_SOURCE_REMOVE
+        }
+
         unsafe {
-            g_object_unref(self.raw_file_info as *mut GObject);
+            if g_main_context_is_owner(g_main_context_default()) != GFALSE {
+                g_object_unref(self.referenced_file_info as *mut GObject);
+            } else {
+                g_idle_add_full(
+                    G_PRIORITY_DEFAULT,
+                    Some(unref),
+                    self.referenced_file_info as gpointer,
+                    None,
+                );
+            }
         }
     }
 }
@@ -54,6 +82,7 @@ impl FileInfo {
         FileInfo {
             raw_file_info,
             attributes: HashMap::new(),
+            referenced_file_info: raw_file_info,
         }
     }
 
@@ -91,8 +120,66 @@ pub struct UpdateFileInfoOperationHandle {
     pub skip_response: bool,
 }
 
+/// An update in flight: the provider fills in `file_info` on a worker thread,
+/// then `finish` reports the result to Nautilus on the main thread.
+struct PendingUpdate {
+    file_info: FileInfo,
+    provider: *mut NautilusInfoProvider,
+    update_complete: *mut GClosure,
+    handle: *mut NautilusOperationHandle,
+    state: Arc<Mutex<UpdateFileInfoOperationHandle>>,
+}
+
+unsafe impl Send for PendingUpdate {}
+
+impl PendingUpdate {
+    /// Nautilus objects are not thread-safe, and cancel_update runs on the main
+    /// thread, so everything that touches them is queued there.
+    fn finish_on_main_thread(self) {
+        unsafe extern "C" fn finish(data: gpointer) -> gboolean {
+            Box::from_raw(data as *mut PendingUpdate).finish();
+            G_SOURCE_REMOVE
+        }
+
+        unsafe {
+            // An idle source always runs on the thread that owns the default main
+            // context. g_main_context_invoke could run `finish` on this thread instead.
+            g_idle_add_full(
+                G_PRIORITY_DEFAULT,
+                Some(finish),
+                Box::into_raw(Box::new(self)) as gpointer,
+                None,
+            );
+        }
+    }
+
+    unsafe fn finish(self) {
+        if !self.state.lock().unwrap().skip_response {
+            for (attr_name, attr_value) in &self.file_info.attributes {
+                let attr_name_c = to_cstring(attr_name);
+                let attr_value_c = to_cstring(attr_value);
+
+                nautilus_file_info_add_string_attribute(
+                    self.file_info.raw_file_info,
+                    attr_name_c.as_ptr(),
+                    attr_value_c.as_ptr(),
+                );
+            }
+
+            nautilus_info_provider_update_complete_invoke(
+                self.update_complete,
+                self.provider,
+                self.handle,
+                NautilusOperationResult::NautilusOperationComplete,
+            );
+        }
+
+        g_closure_unref(self.update_complete);
+    }
+}
+
 macro_rules! info_provider_iface {
-    ($iface_init_fn:ident, $update_file_info_fn:ident, $update_file_info_bg_fn:ident, $cancel_update_fn:ident, $rust_provider:ident, $set_rust_provider:ident) => {
+    ($iface_init_fn:ident, $update_file_info_fn:ident, $cancel_update_fn:ident, $rust_provider:ident, $set_rust_provider:ident) => {
         /// # Safety
         ///
         /// This generated function is used as a Nautilus callback. Do not call directly.
@@ -116,8 +203,6 @@ macro_rules! info_provider_iface {
             update_complete: *mut GClosure,
             handle: *mut *mut NautilusOperationHandle,
         ) -> NautilusOperationResult {
-            use std::mem;
-            use std::sync::mpsc::channel;
             use std::sync::{Arc, Mutex};
             use std::thread;
 
@@ -132,35 +217,25 @@ macro_rules! info_provider_iface {
                 return NautilusOperationResult::NautilusOperationComplete;
             }
 
-            let my_handle = Arc::new(Mutex::new(UpdateFileInfoOperationHandle {
+            let state = Arc::new(Mutex::new(UpdateFileInfoOperationHandle {
                 skip_response: false,
             }));
-            let my_handle_local = my_handle.clone();
-            let my_handle_thread = my_handle.clone();
+            *handle = Box::into_raw(Box::new(state.clone())) as *mut NautilusOperationHandle;
 
-            let (tx, rx) = channel();
+            let mut pending = PendingUpdate {
+                file_info,
+                provider,
+                update_complete: g_closure_ref(update_complete),
+                handle: *handle,
+                state,
+            };
+
             thread::spawn(move || {
-                // background thread receives arguments from channel
-                let (file_info, provider, update_complete, handle_ref) = rx.recv().unwrap();
-                $update_file_info_bg_fn(
-                    file_info,
-                    provider,
-                    update_complete,
-                    my_handle_thread,
-                    handle_ref,
-                );
+                if let Some(ref p) = *$rust_provider.lock().unwrap() {
+                    p.update_file_info(&mut pending.file_info);
+                }
+                pending.finish_on_main_thread();
             });
-
-            // send arguments to background thread via channel
-            let closure_copy = g_closure_ref(update_complete);
-            *handle = mem::transmute(Box::into_raw(Box::new(my_handle_local)));
-            tx.send((
-                Box::new(file_info),
-                &mut *provider,
-                &mut *closure_copy,
-                &mut **handle,
-            ))
-            .unwrap();
 
             return NautilusOperationResult::NautilusOperationInProgress;
         }
@@ -180,49 +255,6 @@ macro_rules! info_provider_iface {
             my_handle.skip_response = true;
         }
 
-        fn $update_file_info_bg_fn(
-            mut file_info: Box<FileInfo>,
-            provider: &mut NautilusInfoProvider,
-            update_complete: &mut GClosure,
-            my_handle: Arc<Mutex<UpdateFileInfoOperationHandle>>,
-            handle_ref: &mut NautilusOperationHandle,
-        ) {
-            use crate::nautilus_ffi::nautilus_info_provider_update_complete_invoke;
-
-            match *$rust_provider.lock().unwrap() {
-                Some(ref p) => p.update_file_info(file_info.as_mut()),
-                None => (),
-            };
-
-            if !my_handle.lock().unwrap().skip_response {
-                let file_info = file_info.as_mut();
-                let attributes = &file_info.attributes;
-                unsafe {
-                    for (attr_name, attr_value) in attributes {
-                        let attr_name_c = CString::new(attr_name.as_str()).unwrap().into_raw();
-                        let attr_value_c = CString::new(attr_value.as_str()).unwrap().into_raw();
-
-                        nautilus_file_info_add_string_attribute(
-                            file_info.raw_file_info,
-                            attr_name_c,
-                            attr_value_c,
-                        );
-
-                        // deallocate CStrings
-                        let _ = CString::from_raw(attr_name_c);
-                        let _ = CString::from_raw(attr_value_c);
-                    }
-
-                    nautilus_info_provider_update_complete_invoke(
-                        update_complete,
-                        provider,
-                        handle_ref,
-                        NautilusOperationResult::NautilusOperationComplete,
-                    );
-                }
-            }
-        }
-
         pub fn $set_rust_provider(info_provider: Box<dyn InfoProvider>) {
             *$rust_provider.lock().unwrap() = Some(info_provider);
         }
@@ -233,16 +265,16 @@ macro_rules! info_provider_iface {
     };
 }
 
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_0, info_provider_update_file_info_0, info_provider_update_file_info_bg_0, info_provider_cancel_update_0, INFO_PROVIDER_0, set_info_provider_0);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_1, info_provider_update_file_info_1, info_provider_update_file_info_bg_1, info_provider_cancel_update_1, INFO_PROVIDER_1, set_info_provider_1);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_2, info_provider_update_file_info_2, info_provider_update_file_info_bg_2, info_provider_cancel_update_2, INFO_PROVIDER_2, set_info_provider_2);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_3, info_provider_update_file_info_3, info_provider_update_file_info_bg_3, info_provider_cancel_update_3, INFO_PROVIDER_3, set_info_provider_3);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_4, info_provider_update_file_info_4, info_provider_update_file_info_bg_4, info_provider_cancel_update_4, INFO_PROVIDER_4, set_info_provider_4);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_5, info_provider_update_file_info_5, info_provider_update_file_info_bg_5, info_provider_cancel_update_5, INFO_PROVIDER_5, set_info_provider_5);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_6, info_provider_update_file_info_6, info_provider_update_file_info_bg_6, info_provider_cancel_update_6, INFO_PROVIDER_6, set_info_provider_6);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_7, info_provider_update_file_info_7, info_provider_update_file_info_bg_7, info_provider_cancel_update_7, INFO_PROVIDER_7, set_info_provider_7);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_8, info_provider_update_file_info_8, info_provider_update_file_info_bg_8, info_provider_cancel_update_8, INFO_PROVIDER_8, set_info_provider_8);
-#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_9, info_provider_update_file_info_9, info_provider_update_file_info_bg_9, info_provider_cancel_update_9, INFO_PROVIDER_9, set_info_provider_9);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_0, info_provider_update_file_info_0, info_provider_cancel_update_0, INFO_PROVIDER_0, set_info_provider_0);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_1, info_provider_update_file_info_1, info_provider_cancel_update_1, INFO_PROVIDER_1, set_info_provider_1);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_2, info_provider_update_file_info_2, info_provider_cancel_update_2, INFO_PROVIDER_2, set_info_provider_2);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_3, info_provider_update_file_info_3, info_provider_cancel_update_3, INFO_PROVIDER_3, set_info_provider_3);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_4, info_provider_update_file_info_4, info_provider_cancel_update_4, INFO_PROVIDER_4, set_info_provider_4);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_5, info_provider_update_file_info_5, info_provider_cancel_update_5, INFO_PROVIDER_5, set_info_provider_5);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_6, info_provider_update_file_info_6, info_provider_cancel_update_6, INFO_PROVIDER_6, set_info_provider_6);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_7, info_provider_update_file_info_7, info_provider_cancel_update_7, INFO_PROVIDER_7, set_info_provider_7);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_8, info_provider_update_file_info_8, info_provider_cancel_update_8, INFO_PROVIDER_8, set_info_provider_8);
+#[rustfmt::skip] info_provider_iface!(info_provider_iface_init_9, info_provider_update_file_info_9, info_provider_cancel_update_9, INFO_PROVIDER_9, set_info_provider_9);
 
 pub fn info_provider_iface_externs() -> Vec<unsafe extern "C" fn(gpointer, gpointer)> {
     vec![

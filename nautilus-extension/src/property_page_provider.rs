@@ -2,7 +2,7 @@ use crate::glib_ffi::{g_list_append, gpointer, GList};
 use crate::gtk_ffi::GtkWidget;
 use crate::info_provider::FileInfo;
 use crate::nautilus_ffi::{nautilus_property_page_new, NautilusPropertyPageProvider};
-use crate::translate::file_info_vec_from_g_list;
+use crate::translate::{file_info_vec_from_g_list, to_cstring};
 use libc::c_void;
 use std::borrow::Cow;
 use std::ffi::CString;
@@ -61,7 +61,7 @@ macro_rules! property_page_provider_iface {
             };
 
             for page in pages {
-                let name = CString::new(&page.name as &str).unwrap().into_raw();
+                let name = to_cstring(&page.name as &str).into_raw();
                 let label = page.raw_label;
                 let page_widget = page.raw_page;
 
