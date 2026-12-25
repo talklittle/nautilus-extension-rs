@@ -259,9 +259,25 @@ macro_rules! info_provider_iface {
                 failed: false,
             };
 
+            lazy_static! {
+                static ref UPDATE_LOCK: Mutex<()> = Mutex::new(());
+            }
+
             thread::spawn(move || {
+                // Run one update at a time, because a cancelled update keeps running
+                // and a provider may not expect a second update to overlap it.
+                let _update_guard = lock(&UPDATE_LOCK);
+                // Skip the provider call if this update was cancelled while waiting for
+                // UPDATE_LOCK, so later updates do not wait for a discarded result.
+                if lock(&pending.state).skip_response {
+                    pending.finish_on_main_thread();
+                    return;
+                }
+                // Clone the provider out of the lock, so a slow update does not
+                // block the main thread's callbacks on the lock.
+                let rust_provider = lock(&$rust_provider).clone();
                 let updated = catch_panic(|| {
-                    if let Some(ref p) = *lock(&$rust_provider) {
+                    if let Some(ref p) = rust_provider {
                         p.update_file_info(&mut pending.file_info);
                     }
                 });
@@ -287,11 +303,11 @@ macro_rules! info_provider_iface {
         }
 
         pub fn $set_rust_provider(info_provider: Box<dyn InfoProvider>) {
-            *lock(&$rust_provider) = Some(info_provider);
+            *lock(&$rust_provider) = Some(Arc::from(info_provider));
         }
 
         lazy_static! {
-            static ref $rust_provider: Mutex<Option<Box<dyn InfoProvider>>> = Mutex::new(None);
+            static ref $rust_provider: Mutex<Option<Arc<dyn InfoProvider>>> = Mutex::new(None);
         }
     };
 }
