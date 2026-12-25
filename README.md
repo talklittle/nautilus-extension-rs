@@ -14,8 +14,9 @@ for a usage example.
 ## Requirements
 
 * Nautilus 3
-* Gtk+ 3.20+
-* Rust 1.57+
+* Gtk+ 3.22+
+* GLib 2.56+
+* Rust 1.92+
 
 ## Release notes
 
