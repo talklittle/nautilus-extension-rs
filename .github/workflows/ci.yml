@@ -8,19 +8,30 @@ jobs:
     # libnautilus-extension4. GitHub retires this image on 2027-04-17; run in
     # an ubuntu:22.04 container from then on.
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the version number equal to rust-version in both Cargo.toml files.
+        rust: [stable, "1.92"]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libnautilus-extension-dev
+      # Run rustfmt and Clippy only on stable, because their rules differ between
+      # Rust versions.
       - name: Check formatting
+        if: matrix.rust == 'stable'
         run: cargo fmt --all --check
       - name: Clippy
+        if: matrix.rust == 'stable'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
