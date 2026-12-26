@@ -31,11 +31,8 @@ pub trait InfoProvider: Send + Sync {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct FileInfo {
-    pub raw_file_info: *mut NautilusFileInfo,
     pub attributes: HashMap<String, String>,
-    /// Keeps the file passed to `new` alive, even if a provider reassigns the public
-    /// `raw_file_info`.
-    _reference: FileReference,
+    reference: FileReference,
 }
 
 unsafe impl Send for FileInfo {}
@@ -85,23 +82,27 @@ impl FileInfo {
     /// after Nautilus releases the pointer it passed in.
     pub fn new(raw_file_info: *mut NautilusFileInfo) -> FileInfo {
         FileInfo {
-            raw_file_info,
             attributes: HashMap::new(),
-            _reference: FileReference::new(raw_file_info),
+            reference: FileReference::new(raw_file_info),
         }
     }
 
+    /// Use the pointer only while this `FileInfo` or a clone of it exists.
+    pub fn raw_file_info(&self) -> *mut NautilusFileInfo {
+        self.reference.0
+    }
+
     pub fn get_uri(&self) -> String {
-        unsafe { string_from_g_string(nautilus_file_info_get_uri(self.raw_file_info)) }
+        unsafe { string_from_g_string(nautilus_file_info_get_uri(self.raw_file_info())) }
     }
 
     pub fn get_uri_scheme(&self) -> String {
-        unsafe { string_from_g_string(nautilus_file_info_get_uri_scheme(self.raw_file_info)) }
+        unsafe { string_from_g_string(nautilus_file_info_get_uri_scheme(self.raw_file_info())) }
     }
 
     pub fn invalidate_extension_info(&self) {
         unsafe {
-            nautilus_file_info_invalidate_extension_info(self.raw_file_info);
+            nautilus_file_info_invalidate_extension_info(self.raw_file_info());
         }
     }
 
@@ -188,7 +189,7 @@ impl PendingUpdate {
                 let attr_value_c = to_cstring(attr_value);
 
                 nautilus_file_info_add_string_attribute(
-                    self.file_info.raw_file_info,
+                    self.file_info.raw_file_info(),
                     attr_name_c.as_ptr(),
                     attr_value_c.as_ptr(),
                 );

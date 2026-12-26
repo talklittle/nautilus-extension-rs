@@ -465,7 +465,7 @@ mod tests {
             let recorded = self.activated_on.clone();
             let mut item = new_item();
             item.on_activate(move |files| {
-                lock(&recorded).extend(files.iter().map(|file| file.raw_file_info as usize));
+                lock(&recorded).extend(files.iter().map(|file| file.raw_file_info() as usize));
             });
             vec![item]
         }
@@ -481,12 +481,12 @@ mod tests {
         let raw_item = take_first_item(menu_provider_get_background_items_0(
             ptr::null_mut(),
             ptr::null_mut(),
-            folder.raw_file_info,
+            folder.raw_file_info(),
         ));
 
         activate(raw_item);
 
-        assert_eq!(*lock(&activated_on), [folder.raw_file_info as usize]);
+        assert_eq!(*lock(&activated_on), [folder.raw_file_info() as usize]);
         unsafe { g_object_unref(raw_item) };
     }
 
