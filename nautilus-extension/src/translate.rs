@@ -35,3 +35,47 @@ pub fn file_info_vec_from_g_list(list: *mut GList) -> Vec<FileInfo> {
     }
     vec
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn to_cstring_cuts_at_the_first_nul() {
+        assert_eq!(to_cstring("ab\0cd").to_bytes(), b"ab");
+    }
+
+    #[test]
+    fn to_cstring_keeps_a_string_without_nul() {
+        assert_eq!(to_cstring("abcd").to_bytes(), b"abcd");
+    }
+
+    #[test]
+    fn catch_panic_returns_none_on_panic() {
+        let result: Option<()> = catch_panic(|| panic!("expected panic"));
+
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn catch_panic_returns_the_value_without_panic() {
+        assert_eq!(catch_panic(|| 7), Some(7));
+    }
+
+    #[test]
+    fn lock_returns_the_data_of_a_poisoned_mutex() {
+        let mutex = Arc::new(Mutex::new(7));
+        let shared = mutex.clone();
+        let result = thread::spawn(move || {
+            let _guard = shared.lock().unwrap();
+            panic!("expected panic");
+        })
+        .join();
+        assert!(result.is_err());
+        assert!(mutex.is_poisoned());
+
+        assert_eq!(*lock(&mutex), 7);
+    }
+}

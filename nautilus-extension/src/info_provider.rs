@@ -358,3 +358,25 @@ static NEXT_INFO_PROVIDER_IFACE_INDEX: AtomicUsize = AtomicUsize::new(0);
 pub fn take_next_info_provider_iface_index() -> usize {
     NEXT_INFO_PROVIDER_IFACE_INDEX.fetch_add(1, Ordering::SeqCst)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gobject_ffi::{g_object_new, G_TYPE_OBJECT};
+    use std::ptr;
+
+    #[test]
+    fn new_and_clone_each_add_a_reference() {
+        unsafe {
+            // Use a plain GObject as the file, because `new` only calls g_object_ref on the pointer.
+            let object = g_object_new(G_TYPE_OBJECT, ptr::null());
+            assert_eq!((*object).ref_count, 1);
+
+            let file_info = FileInfo::new(object as *mut NautilusFileInfo);
+            assert_eq!((*object).ref_count, 2);
+
+            let _clone = file_info.clone();
+            assert_eq!((*object).ref_count, 3);
+        }
+    }
+}

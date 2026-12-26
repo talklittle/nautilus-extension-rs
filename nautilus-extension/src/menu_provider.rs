@@ -453,3 +453,86 @@ static NEXT_MENU_PROVIDER_IFACE_INDEX: AtomicUsize = AtomicUsize::new(0);
 pub fn take_next_menu_provider_iface_index() -> usize {
     NEXT_MENU_PROVIDER_IFACE_INDEX.fetch_add(1, Ordering::SeqCst)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glib_ffi::{g_list_free, g_list_nth_data};
+    use crate::gobject_ffi::{g_object_new, g_signal_emit_by_name, G_TYPE_OBJECT};
+
+    fn new_file() -> FileInfo {
+        // Use a plain GObject as the file, because these tests call no file methods.
+        let object = unsafe { g_object_new(G_TYPE_OBJECT, ptr::null()) };
+        FileInfo::new(object as *mut NautilusFileInfo)
+    }
+
+    fn new_item() -> MenuItem {
+        MenuItem::new("name", "label", "tip", None)
+    }
+
+    // The caller must unref the returned item.
+    fn to_raw_item(item: MenuItem, files: Vec<FileInfo>) -> *mut GObject {
+        let list = Menu::new(&[item]).to_g_list(&Rc::new(MenuFiles::Selection(files)));
+        unsafe {
+            let raw_item = g_list_nth_data(list, 0) as *mut GObject;
+            g_list_free(list);
+            raw_item
+        }
+    }
+
+    fn activate(raw_item: *mut GObject) {
+        let signal = to_cstring("activate");
+        unsafe { g_signal_emit_by_name(raw_item, signal.as_ptr()) }
+    }
+
+    #[test]
+    fn closure_receives_all_files_on_each_activation() {
+        let file_counts = Arc::new(Mutex::new(Vec::new()));
+        let recorded = file_counts.clone();
+        let mut item = new_item();
+        item.on_activate(move |files| lock(&recorded).push(files.len()));
+        let raw_item = to_raw_item(item, vec![new_file(), new_file()]);
+
+        activate(raw_item);
+        activate(raw_item);
+
+        assert_eq!(*lock(&file_counts), [2, 2]);
+        unsafe { g_object_unref(raw_item) };
+    }
+
+    #[test]
+    fn panic_in_closure_does_not_stop_later_activations() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let mut item = new_item();
+        item.on_activate(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            panic!("expected panic");
+        });
+        let raw_item = to_raw_item(item, vec![new_file()]);
+
+        activate(raw_item);
+        activate(raw_item);
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        unsafe { g_object_unref(raw_item) };
+    }
+
+    #[test]
+    fn releasing_an_item_drops_its_submenu_closures() {
+        let token = Arc::new(());
+        let captured = token.clone();
+        let mut child = new_item();
+        child.on_activate(move |_| {
+            let _token = &captured;
+        });
+        let mut parent = new_item();
+        parent.set_submenu(&Menu::new(&[child]));
+
+        let raw_item = to_raw_item(parent, Vec::new());
+        assert_eq!(Arc::strong_count(&token), 2);
+
+        unsafe { g_object_unref(raw_item) };
+        assert_eq!(Arc::strong_count(&token), 1);
+    }
+}

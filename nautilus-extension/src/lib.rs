@@ -85,9 +85,3 @@ macro_rules! nautilus_menu_background_activate_cb {
         }
     };
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn it_works() {}
-}

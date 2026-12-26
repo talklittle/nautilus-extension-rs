@@ -139,3 +139,54 @@ static NEXT_COLUMN_PROVIDER_IFACE_INDEX: AtomicUsize = AtomicUsize::new(0);
 pub fn take_next_column_provider_iface_index() -> usize {
     NEXT_COLUMN_PROVIDER_IFACE_INDEX.fetch_add(1, Ordering::SeqCst)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glib_ffi::{g_list_free, g_list_length, g_list_nth_data};
+    use crate::gobject_ffi::{g_object_unref, GObject};
+    use std::ptr;
+
+    struct TwoColumns;
+
+    impl ColumnProvider for TwoColumns {
+        fn get_columns(&self) -> Vec<Column> {
+            vec![
+                Column::new("first", "first", "First", "First column"),
+                Column::new("second", "second", "Second", "Second column"),
+            ]
+        }
+    }
+
+    struct Panics;
+
+    impl ColumnProvider for Panics {
+        fn get_columns(&self) -> Vec<Column> {
+            panic!("expected panic");
+        }
+    }
+
+    // Give each test its own provider slot, because parallel tests share the slot statics.
+
+    #[test]
+    fn get_columns_lists_each_column_from_the_provider() {
+        set_column_provider_0(Box::new(TwoColumns));
+
+        let list = column_provider_get_columns_0(ptr::null_mut());
+
+        unsafe {
+            assert_eq!(g_list_length(list), 2);
+            for i in 0..g_list_length(list) {
+                g_object_unref(g_list_nth_data(list, i) as *mut GObject);
+            }
+            g_list_free(list);
+        }
+    }
+
+    #[test]
+    fn get_columns_returns_null_if_the_provider_panics() {
+        set_column_provider_1(Box::new(Panics));
+
+        assert!(column_provider_get_columns_1(ptr::null_mut()).is_null());
+    }
+}
