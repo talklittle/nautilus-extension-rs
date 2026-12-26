@@ -54,6 +54,7 @@ macro_rules! nautilus_module {
     }
 }
 
+#[deprecated(since = "0.8.1", note = "use `MenuItem::on_activate` instead")]
 #[macro_export]
 macro_rules! nautilus_menu_item_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {
@@ -69,6 +70,7 @@ macro_rules! nautilus_menu_item_activate_cb {
     };
 }
 
+#[deprecated(since = "0.8.1", note = "use `MenuItem::on_activate` instead")]
 #[macro_export]
 macro_rules! nautilus_menu_background_activate_cb {
     ($extern_fn:ident, $safe_fn:ident) => {

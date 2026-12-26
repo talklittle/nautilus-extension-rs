@@ -18,10 +18,11 @@ use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::ffi::CString;
 use std::mem;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub trait MenuProvider: Send + Sync {
     #[allow(unused_variables)]
@@ -74,7 +75,9 @@ impl Menu {
                 }
 
                 match menu_item.activate_fn {
-                    Some(activate_fn) => connect_activate_signal(raw_menuitem, activate_fn, files),
+                    Some(ref activate_fn) => {
+                        connect_activate_signal(raw_menuitem, activate_fn, files)
+                    }
                     None => (),
                 }
 
@@ -116,7 +119,9 @@ impl Menu {
                 }
 
                 match menu_item.activate_fn {
-                    Some(activate_fn) => connect_activate_signal(raw_menuitem, activate_fn, files),
+                    Some(ref activate_fn) => {
+                        connect_activate_signal(raw_menuitem, activate_fn, files)
+                    }
                     None => (),
                 }
 
@@ -144,7 +149,18 @@ pub struct MenuItem {
     tip: Cow<'static, str>,
     icon: Option<Cow<'static, str>>,
     submenu: Option<Menu>,
-    activate_fn: Option<unsafe extern "C" fn(*mut GObject, gpointer)>,
+    activate_fn: Option<ActivateFn>,
+}
+
+// Implement these by hand, because the closure in `ActivateFn` turns off the automatic
+// impls. A panic in that closure is caught when the item is activated.
+impl UnwindSafe for MenuItem {}
+impl RefUnwindSafe for MenuItem {}
+
+#[derive(Clone)]
+enum ActivateFn {
+    Raw(unsafe extern "C" fn(*mut GObject, gpointer)),
+    Closure(Arc<dyn Fn(Vec<FileInfo>) + Send + Sync>),
 }
 
 impl MenuItem {
@@ -165,13 +181,29 @@ impl MenuItem {
         self
     }
 
+    /// Calls `f` each time the user activates the item. `f` receives the selected files,
+    /// or only the current folder if the item came from `get_background_items()`.
+    ///
+    /// Replaces any callback set earlier on this item.
+    ///
+    /// Nautilus never frees submenu items, so anything that `f` captures for a submenu item
+    /// stays in memory. Capture an `Arc` to share large data between items.
+    pub fn on_activate<F>(&mut self, f: F) -> &mut MenuItem
+    where
+        F: Fn(Vec<FileInfo>) + Send + Sync + 'static,
+    {
+        self.activate_fn = Some(ActivateFn::Closure(Arc::new(f)));
+        self
+    }
+
     /// `activate_cb` must free its `user_data` with `Box::from_raw`. The `user_data` is a
     /// `Box<Vec<FileInfo>>` for file items, and a `Box<FileInfo>` for background items.
+    #[deprecated(since = "0.8.1", note = "use `MenuItem::on_activate` instead")]
     pub fn set_activate_cb(
         &mut self,
         activate_cb: unsafe extern "C" fn(*mut GObject, gpointer),
     ) -> &mut MenuItem {
-        self.activate_fn = Some(activate_cb);
+        self.activate_fn = Some(ActivateFn::Raw(activate_cb));
         self
     }
 }
@@ -304,22 +336,27 @@ impl MenuFiles {
         MenuFiles::Folder(WeakFileInfo::new(folder))
     }
 
-    /// Allocates the `user_data` that one call of an activate callback frees.
+    /// Returns `None` if Nautilus has released all of the files.
+    fn upgrade(&self) -> Option<Vec<FileInfo>> {
+        let files: Vec<FileInfo> = match self {
+            MenuFiles::Selection(files) => files.iter().filter_map(WeakFileInfo::upgrade).collect(),
+            MenuFiles::Folder(folder) => folder.upgrade().into_iter().collect(),
+        };
+        if files.is_empty() {
+            None
+        } else {
+            Some(files)
+        }
+    }
+
+    /// Allocates the `user_data` that one call of a raw activate callback frees.
     /// Returns `None` if Nautilus has released all of the files.
     fn to_user_data(&self) -> Option<gpointer> {
-        match self {
-            MenuFiles::Selection(files) => {
-                let files: Vec<FileInfo> = files.iter().filter_map(WeakFileInfo::upgrade).collect();
-                if files.is_empty() {
-                    return None;
-                }
-                Some(Box::into_raw(Box::new(files)) as gpointer)
-            }
-            MenuFiles::Folder(folder) => {
-                let folder = folder.upgrade()?;
-                Some(Box::into_raw(Box::new(folder)) as gpointer)
-            }
-        }
+        let mut files = self.upgrade()?;
+        Some(match self {
+            MenuFiles::Selection(_) => Box::into_raw(Box::new(files)) as gpointer,
+            MenuFiles::Folder(_) => Box::into_raw(Box::new(files.pop()?)) as gpointer,
+        })
     }
 }
 
@@ -333,21 +370,30 @@ fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &
 }
 
 struct ActivateHandler {
-    activate_fn: unsafe extern "C" fn(*mut GObject, gpointer),
+    activate_fn: ActivateFn,
     files: Rc<MenuFiles>,
 }
 
-/// Calls `activate_fn` with newly allocated `user_data` on each activation, because
+/// Calls a raw `activate_fn` with newly allocated `user_data` on each activation, because
 /// the callback frees its `user_data` and the item can be activated any number of times.
 fn connect_activate_signal(
     raw_menuitem: *mut NautilusMenuItem,
-    activate_fn: unsafe extern "C" fn(*mut GObject, gpointer),
+    activate_fn: &ActivateFn,
     files: &Rc<MenuFiles>,
 ) {
     unsafe extern "C" fn on_activate(raw_menuitem: *mut GObject, handler: gpointer) {
         let handler = &*(handler as *const ActivateHandler);
-        if let Some(user_data) = handler.files.to_user_data() {
-            (handler.activate_fn)(raw_menuitem, user_data);
+        match handler.activate_fn {
+            ActivateFn::Raw(activate_cb) => {
+                if let Some(user_data) = handler.files.to_user_data() {
+                    activate_cb(raw_menuitem, user_data);
+                }
+            }
+            ActivateFn::Closure(ref f) => {
+                if let Some(files) = handler.files.upgrade() {
+                    catch_panic(|| f(files));
+                }
+            }
         }
     }
 
@@ -357,7 +403,7 @@ fn connect_activate_signal(
 
     let activate_name = CString::new("activate").unwrap().into_raw();
     let handler = Box::into_raw(Box::new(ActivateHandler {
-        activate_fn,
+        activate_fn: activate_fn.clone(),
         files: files.clone(),
     }));
 
