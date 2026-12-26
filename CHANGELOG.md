@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 (2026-12-26)
+
+* Added `InfoProvider::allow_parallel_updates()`. Return `true` to let `update_file_info()` run for several folders at once, so a slow folder doesn't delay the others. The default is still one call at a time.
+
 ## 0.9.0 (2026-12-26)
 
 * Updated gtk-rs dependencies to gtk-sys 0.19 and glib-sys 0.22, which still use GTK+ 3. Extensions that depend on gtk-rs crates directly must update them to matching versions.
