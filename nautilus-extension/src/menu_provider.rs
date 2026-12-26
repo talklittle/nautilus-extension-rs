@@ -51,7 +51,7 @@ impl Menu {
         }
     }
 
-    fn to_g_list(&self, files: &Rc<MenuFiles>) -> *mut GList {
+    fn to_g_list(&self, files: &Rc<Vec<FileInfo>>) -> *mut GList {
         let mut raw_file_items: *mut GList = ptr::null_mut();
 
         for menu_item in &self.menu_items {
@@ -89,7 +89,7 @@ impl Menu {
     }
 
     /// Returns the menu and its items. The menu holds the only references on the items.
-    fn to_raw(&self, files: &Rc<MenuFiles>) -> (*mut NautilusMenu, Vec<*mut NautilusMenuItem>) {
+    fn to_raw(&self, files: &Rc<Vec<FileInfo>>) -> (*mut NautilusMenu, Vec<*mut NautilusMenuItem>) {
         let raw_menu = unsafe { nautilus_menu_new() };
         let mut raw_menuitems = Vec::new();
 
@@ -144,16 +144,12 @@ pub struct MenuItem {
     activate_fn: Option<ActivateFn>,
 }
 
-// Implement these by hand, because the closure in `ActivateFn` turns off the automatic
+// Implement these by hand, because the closure in `activate_fn` turns off the automatic
 // impls. A panic in that closure is caught when the item is activated.
 impl UnwindSafe for MenuItem {}
 impl RefUnwindSafe for MenuItem {}
 
-#[derive(Clone)]
-enum ActivateFn {
-    Raw(unsafe extern "C" fn(*mut GObject, gpointer)),
-    Closure(Arc<dyn Fn(Vec<FileInfo>) + Send + Sync>),
-}
+type ActivateFn = Arc<dyn Fn(Vec<FileInfo>) + Send + Sync>;
 
 impl MenuItem {
     pub fn new<S: Into<Cow<'static, str>>>(name: S, label: S, tip: S, icon: Option<S>) -> MenuItem {
@@ -181,18 +177,7 @@ impl MenuItem {
     where
         F: Fn(Vec<FileInfo>) + Send + Sync + 'static,
     {
-        self.activate_fn = Some(ActivateFn::Closure(Arc::new(f)));
-        self
-    }
-
-    /// `activate_cb` must free its `user_data` with `Box::from_raw`. The `user_data` is a
-    /// `Box<Vec<FileInfo>>` for file items, and a `Box<FileInfo>` for background items.
-    #[deprecated(since = "0.8.1", note = "use `MenuItem::on_activate` instead")]
-    pub fn set_activate_cb(
-        &mut self,
-        activate_cb: unsafe extern "C" fn(*mut GObject, gpointer),
-    ) -> &mut MenuItem {
-        self.activate_fn = Some(ActivateFn::Raw(activate_cb));
+        self.activate_fn = Some(Arc::new(f));
         self
     }
 }
@@ -233,7 +218,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(&Rc::new(MenuFiles::Selection(files_vec)))
+            top_menu.to_g_list(&Rc::new(files_vec))
         }
 
         #[no_mangle]
@@ -259,7 +244,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(&Rc::new(MenuFiles::Folder(file_info)))
+            top_menu.to_g_list(&Rc::new(vec![file_info]))
         }
 
         pub fn $set_rust_provider(menu_provider: Box<dyn MenuProvider>) {
@@ -270,32 +255,6 @@ macro_rules! menu_provider_iface {
             static ref $rust_provider: Mutex<Option<Box<dyn MenuProvider>>> = Mutex::new(None);
         }
     };
-}
-
-/// The files a menu acts on.
-///
-/// Holds a reference on each file, so an activation gets every file even if Nautilus
-/// releases some of them while the menu is open.
-enum MenuFiles {
-    Selection(Vec<FileInfo>),
-    Folder(FileInfo),
-}
-
-impl MenuFiles {
-    fn to_vec(&self) -> Vec<FileInfo> {
-        match self {
-            MenuFiles::Selection(files) => files.clone(),
-            MenuFiles::Folder(folder) => vec![folder.clone()],
-        }
-    }
-
-    /// Allocates the `user_data` that one call of a raw activate callback frees.
-    fn to_user_data(&self) -> gpointer {
-        match self {
-            MenuFiles::Selection(files) => Box::into_raw(Box::new(files.clone())) as gpointer,
-            MenuFiles::Folder(folder) => Box::into_raw(Box::new(folder.clone())) as gpointer,
-        }
-    }
 }
 
 lazy_static! {
@@ -333,7 +292,7 @@ fn menu_leaks_items() -> bool {
 /// Releases the submenu's references on its items when `raw_menuitem` is finalized, if the
 /// submenu would leak them. A submenu item that can still be activated stays alive, because
 /// Nautilus holds a separate reference on the item for its action.
-fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &Rc<MenuFiles>) {
+fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &Rc<Vec<FileInfo>>) {
     unsafe extern "C" fn release_items(raw_submenu_items: gpointer, _menuitem: *mut GObject) {
         for item in *Box::from_raw(raw_submenu_items as *mut Vec<*mut NautilusMenuItem>) {
             g_object_unref(item as *mut GObject);
@@ -358,26 +317,19 @@ fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &
 
 struct ActivateHandler {
     activate_fn: ActivateFn,
-    files: Rc<MenuFiles>,
+    /// Holds a reference on each file, so an activation gets every file even if Nautilus
+    /// releases some of them while the menu is open.
+    files: Rc<Vec<FileInfo>>,
 }
 
-/// Calls a raw `activate_fn` with newly allocated `user_data` on each activation, because
-/// the callback frees its `user_data` and the item can be activated any number of times.
 fn connect_activate_signal(
     raw_menuitem: *mut NautilusMenuItem,
     activate_fn: &ActivateFn,
-    files: &Rc<MenuFiles>,
+    files: &Rc<Vec<FileInfo>>,
 ) {
-    unsafe extern "C" fn on_activate(raw_menuitem: *mut GObject, handler: gpointer) {
+    unsafe extern "C" fn on_activate(_menuitem: *mut GObject, handler: gpointer) {
         let handler = &*(handler as *const ActivateHandler);
-        match handler.activate_fn {
-            ActivateFn::Raw(activate_cb) => {
-                activate_cb(raw_menuitem, handler.files.to_user_data());
-            }
-            ActivateFn::Closure(ref f) => {
-                catch_panic(|| f(handler.files.to_vec()));
-            }
-        }
+        catch_panic(|| (handler.activate_fn)(handler.files.to_vec()));
     }
 
     unsafe extern "C" fn drop_handler(handler: gpointer, _closure: *mut GClosure) {
@@ -472,7 +424,11 @@ mod tests {
 
     // The caller must unref the returned item.
     fn to_raw_item(item: MenuItem, files: Vec<FileInfo>) -> *mut GObject {
-        let list = Menu::new(&[item]).to_g_list(&Rc::new(MenuFiles::Selection(files)));
+        take_first_item(Menu::new(&[item]).to_g_list(&Rc::new(files)))
+    }
+
+    // Frees `list`. The caller must unref the returned item.
+    fn take_first_item(list: *mut GList) -> *mut GObject {
         unsafe {
             let raw_item = g_list_nth_data(list, 0) as *mut GObject;
             g_list_free(list);
@@ -497,6 +453,40 @@ mod tests {
         activate(raw_item);
 
         assert_eq!(*lock(&file_counts), [2, 2]);
+        unsafe { g_object_unref(raw_item) };
+    }
+
+    struct BackgroundItemProvider {
+        activated_on: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl MenuProvider for BackgroundItemProvider {
+        fn get_background_items(&self, _: *mut GtkWidget, _: &FileInfo) -> Vec<MenuItem> {
+            let recorded = self.activated_on.clone();
+            let mut item = new_item();
+            item.on_activate(move |files| {
+                lock(&recorded).extend(files.iter().map(|file| file.raw_file_info as usize));
+            });
+            vec![item]
+        }
+    }
+
+    #[test]
+    fn background_item_closure_receives_only_the_current_folder() {
+        let activated_on = Arc::new(Mutex::new(Vec::new()));
+        set_menu_provider_0(Box::new(BackgroundItemProvider {
+            activated_on: activated_on.clone(),
+        }));
+        let folder = new_file();
+        let raw_item = take_first_item(menu_provider_get_background_items_0(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            folder.raw_file_info,
+        ));
+
+        activate(raw_item);
+
+        assert_eq!(*lock(&activated_on), [folder.raw_file_info as usize]);
         unsafe { g_object_unref(raw_item) };
     }
 
