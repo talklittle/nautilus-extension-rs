@@ -67,17 +67,12 @@ impl Menu {
                 let raw_menuitem = nautilus_menu_item_new(raw_name, raw_label, raw_tip, raw_icon);
                 raw_file_items = g_list_append(raw_file_items, raw_menuitem as *mut c_void);
 
-                let submenu = &menu_item.submenu;
-                match *submenu {
-                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files),
-                    None => (),
+                if let Some(ref submenu) = menu_item.submenu {
+                    process_submenu(raw_menuitem, submenu, files);
                 }
 
-                match menu_item.activate_fn {
-                    Some(ref activate_fn) => {
-                        connect_activate_signal(raw_menuitem, activate_fn, files)
-                    }
-                    None => (),
+                if let Some(ref activate_fn) = menu_item.activate_fn {
+                    connect_activate_signal(raw_menuitem, activate_fn, files);
                 }
 
                 // deallocate CStrings
@@ -114,17 +109,12 @@ impl Menu {
                 nautilus_menu_append_item(raw_menu, raw_menuitem);
                 raw_menuitems.push(raw_menuitem);
 
-                let submenu = &menu_item.submenu;
-                match *submenu {
-                    Some(ref submenu) => process_submenu(raw_menuitem, submenu, files),
-                    None => (),
+                if let Some(ref submenu) = menu_item.submenu {
+                    process_submenu(raw_menuitem, submenu, files);
                 }
 
-                match menu_item.activate_fn {
-                    Some(ref activate_fn) => {
-                        connect_activate_signal(raw_menuitem, activate_fn, files)
-                    }
-                    None => (),
+                if let Some(ref activate_fn) = menu_item.activate_fn {
+                    connect_activate_signal(raw_menuitem, activate_fn, files);
                 }
 
                 // deallocate CStrings
@@ -404,7 +394,9 @@ fn connect_activate_signal(
         g_signal_connect_data(
             raw_menuitem as *mut GObject,
             activate_name,
-            Some(mem::transmute(on_activate as *mut c_void)),
+            Some(mem::transmute::<*mut c_void, unsafe extern "C" fn()>(
+                on_activate as *mut c_void,
+            )),
             handler as *mut c_void,
             Some(drop_handler),
             0,

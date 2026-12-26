@@ -40,9 +40,9 @@ const EMPTY_VALUE_TABLE: GTypeValueTable = GTypeValueTable {
     value_free: None,
     value_copy: None,
     value_peek_pointer: None,
-    collect_format: 0 as *const c_char,
+    collect_format: ptr::null(),
     collect_value: None,
-    lcopy_format: 0 as *const c_char,
+    lcopy_format: ptr::null(),
     lcopy_value: None,
 };
 
