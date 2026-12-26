@@ -26,6 +26,18 @@ use std::sync::{Arc, Mutex};
 pub trait InfoProvider: Send + Sync {
     fn should_update_file_info(&self, file_info: &FileInfo) -> bool;
     fn update_file_info(&self, file_info: &mut FileInfo);
+
+    /// Tells whether `update_file_info` may run on several threads at once.
+    ///
+    /// By default, this provider gets one `update_file_info` call at a time. Return `true`
+    /// to keep a slow folder from delaying the other open folders. Calls can then overlap
+    /// even for the same file, because a cancelled update keeps running.
+    ///
+    /// Return the same value every time, because a call that waits for its turn does not
+    /// wait for calls that were allowed to run in parallel.
+    fn allow_parallel_updates(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -274,18 +286,28 @@ macro_rules! info_provider_iface {
             }
 
             thread::spawn(move || {
-                // Run one update at a time, because a cancelled update keeps running
-                // and a provider may not expect a second update to overlap it.
-                let _update_guard = lock(&UPDATE_LOCK);
+                // Clone the provider out of the lock, so a slow update does not
+                // block the main thread's callbacks on the lock.
+                let rust_provider = lock(&$rust_provider).clone();
+                let parallel = catch_panic(|| match rust_provider {
+                    Some(ref p) => p.allow_parallel_updates(),
+                    None => false,
+                })
+                .unwrap_or(false);
+                // Run one update at a time unless the provider allows more, because a
+                // cancelled update keeps running and a provider may not expect a second
+                // update to overlap it.
+                let _update_guard = if parallel {
+                    None
+                } else {
+                    Some(lock(&UPDATE_LOCK))
+                };
                 // Skip the provider call if this update was cancelled while waiting for
                 // UPDATE_LOCK, so later updates do not wait for a discarded result.
                 if lock(&pending.state).skip_response {
                     pending.finish_on_main_thread();
                     return;
                 }
-                // Clone the provider out of the lock, so a slow update does not
-                // block the main thread's callbacks on the lock.
-                let rust_provider = lock(&$rust_provider).clone();
                 let updated = catch_panic(|| {
                     if let Some(ref p) = rust_provider {
                         p.update_file_info(&mut pending.file_info);
@@ -372,8 +394,106 @@ pub fn take_next_info_provider_iface_index() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gobject_ffi::{g_object_new, G_TYPE_OBJECT};
+    use crate::gobject_ffi::{g_cclosure_new, g_object_new, G_TYPE_OBJECT};
     use std::ptr;
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+    use std::time::Duration;
+
+    type UpdateFileInfoFn = unsafe extern "C" fn(
+        *mut NautilusInfoProvider,
+        *mut NautilusFileInfo,
+        *mut GClosure,
+        *mut *mut NautilusOperationHandle,
+    ) -> NautilusOperationResult;
+
+    /// Reports the start of each update, then blocks the update until the test releases it.
+    struct SerialProvider {
+        started: Sender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl InfoProvider for SerialProvider {
+        fn should_update_file_info(&self, _file_info: &FileInfo) -> bool {
+            true
+        }
+
+        fn update_file_info(&self, _file_info: &mut FileInfo) {
+            self.started.send(()).unwrap();
+            let _ = lock(&self.release).recv();
+        }
+    }
+
+    struct ParallelProvider(SerialProvider);
+
+    impl InfoProvider for ParallelProvider {
+        fn should_update_file_info(&self, file_info: &FileInfo) -> bool {
+            self.0.should_update_file_info(file_info)
+        }
+
+        fn update_file_info(&self, file_info: &mut FileInfo) {
+            self.0.update_file_info(file_info)
+        }
+
+        fn allow_parallel_updates(&self) -> bool {
+            true
+        }
+    }
+
+    fn new_provider() -> (SerialProvider, Receiver<()>, Sender<()>) {
+        let (started_sender, started) = channel();
+        let (release, release_receiver) = channel();
+        let provider = SerialProvider {
+            started: started_sender,
+            release: Mutex::new(release_receiver),
+        };
+        (provider, started, release)
+    }
+
+    fn start_update(update_file_info: UpdateFileInfoFn) {
+        unsafe extern "C" fn update_complete() {}
+
+        unsafe {
+            // Use a plain GObject and an empty closure, because no test runs the main loop
+            // that would report the result to Nautilus.
+            let file = g_object_new(G_TYPE_OBJECT, ptr::null()) as *mut NautilusFileInfo;
+            let closure = g_cclosure_new(Some(update_complete), ptr::null_mut(), None);
+            let mut handle = ptr::null_mut();
+            let result = update_file_info(ptr::null_mut(), file, closure, &mut handle);
+            assert!(matches!(
+                result,
+                NautilusOperationResult::NautilusOperationInProgress
+            ));
+        }
+    }
+
+    #[test]
+    fn updates_run_one_at_a_time_by_default() {
+        let (provider, started, release) = new_provider();
+        set_info_provider_8(Box::new(provider));
+
+        start_update(info_provider_update_file_info_8);
+        start_update(info_provider_update_file_info_8);
+
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            started.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        release.send(()).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn updates_overlap_if_the_provider_allows_it() {
+        let (provider, started, _release) = new_provider();
+        set_info_provider_9(Box::new(ParallelProvider(provider)));
+
+        start_update(info_provider_update_file_info_9);
+        start_update(info_provider_update_file_info_9);
+
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
 
     #[test]
     fn new_and_clone_each_add_a_reference() {
