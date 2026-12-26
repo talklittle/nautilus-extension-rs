@@ -15,7 +15,6 @@ use crate::nautilus_ffi::{
 use crate::translate::{catch_panic, file_info_vec_from_g_list, lock, to_cstring};
 use libc::c_void;
 use std::borrow::Cow;
-use std::cell::UnsafeCell;
 use std::ffi::CString;
 use std::mem;
 use std::panic::{RefUnwindSafe, UnwindSafe};
@@ -244,7 +243,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(&Rc::new(MenuFiles::selection(&files_vec)))
+            top_menu.to_g_list(&Rc::new(MenuFiles::Selection(files_vec)))
         }
 
         #[no_mangle]
@@ -270,7 +269,7 @@ macro_rules! menu_provider_iface {
                 menu_items: file_items,
             };
 
-            top_menu.to_g_list(&Rc::new(MenuFiles::folder(&file_info)))
+            top_menu.to_g_list(&Rc::new(MenuFiles::Folder(file_info)))
         }
 
         pub fn $set_rust_provider(menu_provider: Box<dyn MenuProvider>) {
@@ -283,80 +282,29 @@ macro_rules! menu_provider_iface {
     };
 }
 
-/// Boxes the GWeakRef, because GLib requires a GWeakRef to stay at one address.
-struct WeakFileInfo(Box<UnsafeCell<GWeakRef>>);
-
-impl WeakFileInfo {
-    fn new(file_info: &FileInfo) -> WeakFileInfo {
-        unsafe {
-            let weak_ref = Box::new(UnsafeCell::new(mem::zeroed()));
-            g_weak_ref_init(weak_ref.get(), file_info.raw_file_info as *mut GObject);
-            WeakFileInfo(weak_ref)
-        }
-    }
-
-    /// Returns `None` if Nautilus has released the file.
-    fn upgrade(&self) -> Option<FileInfo> {
-        unsafe {
-            let object = g_weak_ref_get(self.0.get());
-            if object.is_null() {
-                return None;
-            }
-            let file_info = FileInfo::new(object as *mut NautilusFileInfo);
-            // Release the reference from g_weak_ref_get: the FileInfo took its own.
-            g_object_unref(object);
-            Some(file_info)
-        }
-    }
-}
-
-impl Drop for WeakFileInfo {
-    fn drop(&mut self) {
-        unsafe {
-            g_weak_ref_clear(self.0.get());
-        }
-    }
-}
-
 /// The files a menu acts on.
 ///
-/// Holds weak references, because Nautilus can keep a submenu item long after the menu
-/// closes, and the item must not keep the files alive that long.
+/// Holds a reference on each file, so an activation gets every file even if Nautilus
+/// releases some of them while the menu is open.
 enum MenuFiles {
-    Selection(Vec<WeakFileInfo>),
-    Folder(WeakFileInfo),
+    Selection(Vec<FileInfo>),
+    Folder(FileInfo),
 }
 
 impl MenuFiles {
-    fn selection(files: &[FileInfo]) -> MenuFiles {
-        MenuFiles::Selection(files.iter().map(WeakFileInfo::new).collect())
-    }
-
-    fn folder(folder: &FileInfo) -> MenuFiles {
-        MenuFiles::Folder(WeakFileInfo::new(folder))
-    }
-
-    /// Returns `None` if Nautilus has released all of the files.
-    fn upgrade(&self) -> Option<Vec<FileInfo>> {
-        let files: Vec<FileInfo> = match self {
-            MenuFiles::Selection(files) => files.iter().filter_map(WeakFileInfo::upgrade).collect(),
-            MenuFiles::Folder(folder) => folder.upgrade().into_iter().collect(),
-        };
-        if files.is_empty() {
-            None
-        } else {
-            Some(files)
+    fn to_vec(&self) -> Vec<FileInfo> {
+        match self {
+            MenuFiles::Selection(files) => files.clone(),
+            MenuFiles::Folder(folder) => vec![folder.clone()],
         }
     }
 
     /// Allocates the `user_data` that one call of a raw activate callback frees.
-    /// Returns `None` if Nautilus has released all of the files.
-    fn to_user_data(&self) -> Option<gpointer> {
-        let mut files = self.upgrade()?;
-        Some(match self {
-            MenuFiles::Selection(_) => Box::into_raw(Box::new(files)) as gpointer,
-            MenuFiles::Folder(_) => Box::into_raw(Box::new(files.pop()?)) as gpointer,
-        })
+    fn to_user_data(&self) -> gpointer {
+        match self {
+            MenuFiles::Selection(files) => Box::into_raw(Box::new(files.clone())) as gpointer,
+            MenuFiles::Folder(folder) => Box::into_raw(Box::new(folder.clone())) as gpointer,
+        }
     }
 }
 
@@ -434,14 +382,10 @@ fn connect_activate_signal(
         let handler = &*(handler as *const ActivateHandler);
         match handler.activate_fn {
             ActivateFn::Raw(activate_cb) => {
-                if let Some(user_data) = handler.files.to_user_data() {
-                    activate_cb(raw_menuitem, user_data);
-                }
+                activate_cb(raw_menuitem, handler.files.to_user_data());
             }
             ActivateFn::Closure(ref f) => {
-                if let Some(files) = handler.files.upgrade() {
-                    catch_panic(|| f(files));
-                }
+                catch_panic(|| f(handler.files.to_vec()));
             }
         }
     }
