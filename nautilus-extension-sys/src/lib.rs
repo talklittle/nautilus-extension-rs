@@ -39,7 +39,7 @@ pub struct NautilusFileInfo {
 #[repr(C)]
 pub struct NautilusColumnProviderIface {
     g_iface: GTypeInterface,
-    pub get_columns: Option<extern "C" fn(gpointer) -> *mut GList>,
+    pub get_columns: Option<unsafe extern "C" fn(gpointer) -> *mut GList>,
 }
 
 #[repr(C)]
@@ -72,16 +72,17 @@ pub struct NautilusLocationWidgetProviderIface {
 #[repr(C)]
 pub struct NautilusMenuProviderIface {
     g_iface: GTypeInterface,
-    pub get_file_items: Option<extern "C" fn(gpointer, *mut GtkWidget, *mut GList) -> *mut GList>,
+    pub get_file_items:
+        Option<unsafe extern "C" fn(gpointer, *mut GtkWidget, *mut GList) -> *mut GList>,
     pub get_background_items:
-        Option<extern "C" fn(gpointer, *mut GtkWidget, *mut NautilusFileInfo) -> *mut GList>,
+        Option<unsafe extern "C" fn(gpointer, *mut GtkWidget, *mut NautilusFileInfo) -> *mut GList>,
 }
 
 #[repr(C)]
 pub struct NautilusPropertyPageProviderIface {
     g_iface: GTypeInterface,
     pub get_pages:
-        Option<extern "C" fn(*mut NautilusPropertyPageProvider, *mut GList) -> *mut GList>,
+        Option<unsafe extern "C" fn(*mut NautilusPropertyPageProvider, *mut GList) -> *mut GList>,
 }
 
 pub enum NautilusColumn {}

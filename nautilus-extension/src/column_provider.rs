@@ -44,8 +44,11 @@ macro_rules! column_provider_iface {
             (*iface_struct).get_columns = Some($get_columns_fn);
         }
 
+        /// # Safety
+        ///
+        /// This generated function is used as a Nautilus callback. Do not call directly.
         #[no_mangle]
-        pub extern "C" fn $get_columns_fn(_provider: gpointer) -> *mut GList {
+        pub unsafe extern "C" fn $get_columns_fn(_provider: gpointer) -> *mut GList {
             use crate::glib_ffi::g_list_append;
             use crate::nautilus_ffi::nautilus_column_new;
             use crate::translate::{catch_panic, lock, to_cstring};
@@ -172,9 +175,9 @@ mod tests {
     fn get_columns_lists_each_column_from_the_provider() {
         set_column_provider_0(Box::new(TwoColumns));
 
-        let list = column_provider_get_columns_0(ptr::null_mut());
-
         unsafe {
+            let list = column_provider_get_columns_0(ptr::null_mut());
+
             assert_eq!(g_list_length(list), 2);
             for i in 0..g_list_length(list) {
                 g_object_unref(g_list_nth_data(list, i) as *mut GObject);
@@ -187,6 +190,8 @@ mod tests {
     fn get_columns_returns_null_if_the_provider_panics() {
         set_column_provider_1(Box::new(Panics));
 
-        assert!(column_provider_get_columns_1(ptr::null_mut()).is_null());
+        let list = unsafe { column_provider_get_columns_1(ptr::null_mut()) };
+
+        assert!(list.is_null());
     }
 }

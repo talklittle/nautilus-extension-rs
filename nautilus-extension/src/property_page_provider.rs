@@ -48,8 +48,11 @@ macro_rules! property_page_provider_iface {
             (*iface_struct).get_pages = Some($get_pages_fn);
         }
 
+        /// # Safety
+        ///
+        /// This generated function is used as a Nautilus callback. Do not call directly.
         #[no_mangle]
-        pub extern "C" fn $get_pages_fn(
+        pub unsafe extern "C" fn $get_pages_fn(
             _provider: *mut NautilusPropertyPageProvider,
             raw_files: *mut GList,
         ) -> *mut GList {

@@ -195,8 +195,11 @@ macro_rules! menu_provider_iface {
             (*iface_struct).get_background_items = Some($get_background_items_fn);
         }
 
+        /// # Safety
+        ///
+        /// This generated function is used as a Nautilus callback. Do not call directly.
         #[no_mangle]
-        pub extern "C" fn $get_file_items_fn(
+        pub unsafe extern "C" fn $get_file_items_fn(
             _provider: *mut c_void,
             window: *mut GtkWidget,
             files: *mut GList,
@@ -221,10 +224,11 @@ macro_rules! menu_provider_iface {
             top_menu.to_g_list(&Rc::new(files_vec))
         }
 
-        // Keep this a safe fn, because `NautilusMenuProviderIface` declares it as one.
-        #[allow(clippy::not_unsafe_ptr_arg_deref)]
+        /// # Safety
+        ///
+        /// This generated function is used as a Nautilus callback. Do not call directly.
         #[no_mangle]
-        pub extern "C" fn $get_background_items_fn(
+        pub unsafe extern "C" fn $get_background_items_fn(
             _provider: *mut c_void,
             window: *mut GtkWidget,
             current_folder: *mut NautilusFileInfo,
@@ -482,11 +486,14 @@ mod tests {
             activated_on: activated_on.clone(),
         }));
         let folder = new_file();
-        let raw_item = take_first_item(menu_provider_get_background_items_0(
-            ptr::null_mut(),
-            ptr::null_mut(),
-            folder.raw_file_info(),
-        ));
+        let list = unsafe {
+            menu_provider_get_background_items_0(
+                ptr::null_mut(),
+                ptr::null_mut(),
+                folder.raw_file_info(),
+            )
+        };
+        let raw_item = take_first_item(list);
 
         activate(raw_item);
 
