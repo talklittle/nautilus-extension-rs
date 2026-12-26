@@ -28,27 +28,40 @@ pub trait InfoProvider: Send + Sync {
     fn update_file_info(&self, file_info: &mut FileInfo);
 }
 
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct FileInfo {
     pub raw_file_info: *mut NautilusFileInfo,
     pub attributes: HashMap<String, String>,
-    /// The pointer that `new` took a reference on. Drop releases this pointer,
-    /// because a provider can reassign the public `raw_file_info`.
-    referenced_file_info: *mut NautilusFileInfo,
+    /// Keeps the file passed to `new` alive, even if a provider reassigns the public
+    /// `raw_file_info`.
+    _reference: FileReference,
 }
 
 unsafe impl Send for FileInfo {}
 
-impl Clone for FileInfo {
-    fn clone(&self) -> FileInfo {
-        let mut file_info = FileInfo::new(self.referenced_file_info);
-        file_info.raw_file_info = self.raw_file_info;
-        file_info.attributes = self.attributes.clone();
-        file_info
+/// A strong reference on a Nautilus file.
+///
+/// Implement `Drop` on this type and not on `FileInfo`, because Rust doesn't allow moving
+/// a field out of a type that implements `Drop`.
+struct FileReference(*mut NautilusFileInfo);
+
+impl FileReference {
+    fn new(raw_file_info: *mut NautilusFileInfo) -> FileReference {
+        unsafe {
+            g_object_ref(raw_file_info as *mut GObject);
+        }
+        FileReference(raw_file_info)
     }
 }
 
-impl Drop for FileInfo {
+impl Clone for FileReference {
+    fn clone(&self) -> FileReference {
+        FileReference::new(self.0)
+    }
+}
+
+impl Drop for FileReference {
     /// Releases the reference on the main thread, because releasing the last reference
     /// finalizes the Nautilus file, and Nautilus finalizes files without locking.
     fn drop(&mut self) {
@@ -59,14 +72,9 @@ impl Drop for FileInfo {
 
         unsafe {
             if g_main_context_is_owner(g_main_context_default()) != GFALSE {
-                g_object_unref(self.referenced_file_info as *mut GObject);
+                g_object_unref(self.0 as *mut GObject);
             } else {
-                g_idle_add_full(
-                    G_PRIORITY_DEFAULT,
-                    Some(unref),
-                    self.referenced_file_info as gpointer,
-                    None,
-                );
+                g_idle_add_full(G_PRIORITY_DEFAULT, Some(unref), self.0 as gpointer, None);
             }
         }
     }
@@ -76,13 +84,10 @@ impl FileInfo {
     /// Takes its own reference on `raw_file_info`, so the `FileInfo` stays valid
     /// after Nautilus releases the pointer it passed in.
     pub fn new(raw_file_info: *mut NautilusFileInfo) -> FileInfo {
-        unsafe {
-            g_object_ref(raw_file_info as *mut GObject);
-        }
         FileInfo {
             raw_file_info,
             attributes: HashMap::new(),
-            referenced_file_info: raw_file_info,
+            _reference: FileReference::new(raw_file_info),
         }
     }
 
@@ -378,5 +383,16 @@ mod tests {
             let _clone = file_info.clone();
             assert_eq!((*object).ref_count, 3);
         }
+    }
+
+    #[test]
+    fn attributes_can_be_moved_out() {
+        let object = unsafe { g_object_new(G_TYPE_OBJECT, ptr::null()) };
+        let mut file_info = FileInfo::new(object as *mut NautilusFileInfo);
+        file_info.add_attribute("name", "value");
+
+        let attributes = file_info.attributes;
+
+        assert_eq!(attributes["name"], "value");
     }
 }
