@@ -1,7 +1,7 @@
 use crate::glib_ffi::{g_list_append, gpointer, GList};
 use crate::gobject_ffi::{
-    g_object_unref, g_signal_connect_data, g_weak_ref_clear, g_weak_ref_get, g_weak_ref_init,
-    GClosure, GObject, GWeakRef,
+    g_object_unref, g_object_weak_ref, g_signal_connect_data, g_weak_ref_clear, g_weak_ref_get,
+    g_weak_ref_init, GClosure, GObject, GWeakRef,
 };
 use crate::gtk_ffi::GtkWidget;
 use crate::info_provider::FileInfo;
@@ -94,8 +94,10 @@ impl Menu {
         raw_file_items
     }
 
-    fn to_raw(&self, files: &Rc<MenuFiles>) -> *mut NautilusMenu {
+    /// Returns the menu and its items. The menu holds the only references on the items.
+    fn to_raw(&self, files: &Rc<MenuFiles>) -> (*mut NautilusMenu, Vec<*mut NautilusMenuItem>) {
         let raw_menu = unsafe { nautilus_menu_new() };
+        let mut raw_menuitems = Vec::new();
 
         let menu_items = &self.menu_items;
 
@@ -111,6 +113,7 @@ impl Menu {
             unsafe {
                 let raw_menuitem = nautilus_menu_item_new(raw_name, raw_label, raw_tip, raw_icon);
                 nautilus_menu_append_item(raw_menu, raw_menuitem);
+                raw_menuitems.push(raw_menuitem);
 
                 let submenu = &menu_item.submenu;
                 match *submenu {
@@ -138,7 +141,7 @@ impl Menu {
             }
         }
 
-        raw_menu
+        (raw_menu, raw_menuitems)
     }
 }
 
@@ -185,9 +188,6 @@ impl MenuItem {
     /// or only the current folder if the item came from `get_background_items()`.
     ///
     /// Replaces any callback set earlier on this item.
-    ///
-    /// Nautilus never frees submenu items, so anything that `f` captures for a submenu item
-    /// stays in memory. Capture an `Arc` to share large data between items.
     pub fn on_activate<F>(&mut self, f: F) -> &mut MenuItem
     where
         F: Fn(Vec<FileInfo>) + Send + Sync + 'static,
@@ -320,8 +320,8 @@ impl Drop for WeakFileInfo {
 
 /// The files a menu acts on.
 ///
-/// Holds weak references, because Nautilus never frees submenu items, so strong
-/// references in a submenu item's activate handler would never be released.
+/// Holds weak references, because Nautilus can keep a submenu item long after the menu
+/// closes, and the item must not keep the files alive that long.
 enum MenuFiles {
     Selection(Vec<WeakFileInfo>),
     Folder(WeakFileInfo),
@@ -360,12 +360,61 @@ impl MenuFiles {
     }
 }
 
+lazy_static! {
+    static ref MENU_LEAKS_ITEMS: bool = menu_leaks_items();
+}
+
+/// Checks whether a NautilusMenu is finalized without releasing its items, as in upstream
+/// Nautilus 3. Check at run time, because releasing the items of a fixed NautilusMenu
+/// would free them twice.
+fn menu_leaks_items() -> bool {
+    let text = to_cstring("leak-check");
+    unsafe {
+        let raw_menu = nautilus_menu_new();
+        let raw_menuitem =
+            nautilus_menu_item_new(text.as_ptr(), text.as_ptr(), text.as_ptr(), ptr::null());
+        nautilus_menu_append_item(raw_menu, raw_menuitem);
+
+        let mut weak_ref: GWeakRef = mem::zeroed();
+        g_weak_ref_init(&mut weak_ref, raw_menuitem as *mut GObject);
+        g_object_unref(raw_menuitem as *mut GObject);
+        g_object_unref(raw_menu as *mut GObject);
+
+        let leaked = g_weak_ref_get(&mut weak_ref);
+        g_weak_ref_clear(&mut weak_ref);
+        if leaked.is_null() {
+            return false;
+        }
+        // Release the reference from g_weak_ref_get, then the leaked one.
+        g_object_unref(leaked);
+        g_object_unref(leaked);
+        true
+    }
+}
+
+/// Releases the submenu's references on its items when `raw_menuitem` is finalized, if the
+/// submenu would leak them. A submenu item that can still be activated stays alive, because
+/// Nautilus holds a separate reference on the item for its action.
 fn process_submenu(raw_menuitem: *mut NautilusMenuItem, submenu: &Menu, files: &Rc<MenuFiles>) {
-    let raw_submenu = submenu.to_raw(files);
+    unsafe extern "C" fn release_items(raw_submenu_items: gpointer, _menuitem: *mut GObject) {
+        for item in *Box::from_raw(raw_submenu_items as *mut Vec<*mut NautilusMenuItem>) {
+            g_object_unref(item as *mut GObject);
+        }
+    }
+
+    let (raw_submenu, raw_submenu_items) = submenu.to_raw(files);
     unsafe {
         nautilus_menu_item_set_submenu(raw_menuitem, raw_submenu);
         // Release the creation reference: the item took its own in set_submenu.
         g_object_unref(raw_submenu as *mut GObject);
+
+        if *MENU_LEAKS_ITEMS {
+            g_object_weak_ref(
+                raw_menuitem as *mut GObject,
+                Some(release_items),
+                Box::into_raw(Box::new(raw_submenu_items)) as gpointer,
+            );
+        }
     }
 }
 
