@@ -221,6 +221,8 @@ macro_rules! menu_provider_iface {
             top_menu.to_g_list(&Rc::new(files_vec))
         }
 
+        // Keep this a safe fn, because `NautilusMenuProviderIface` declares it as one.
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
         #[no_mangle]
         pub extern "C" fn $get_background_items_fn(
             _provider: *mut c_void,
@@ -231,7 +233,7 @@ macro_rules! menu_provider_iface {
                 return ptr::null_mut() as *mut GList;
             }
 
-            let file_info = FileInfo::new(current_folder);
+            let file_info = unsafe { FileInfo::new(current_folder) };
 
             let file_items: Vec<MenuItem> = catch_panic(|| match *lock(&$rust_provider) {
                 Some(ref p) => p.get_background_items(window, &file_info),
@@ -414,8 +416,10 @@ mod tests {
 
     fn new_file() -> FileInfo {
         // Use a plain GObject as the file, because these tests call no file methods.
-        let object = unsafe { g_object_new(G_TYPE_OBJECT, ptr::null()) };
-        FileInfo::new(object as *mut NautilusFileInfo)
+        unsafe {
+            let object = g_object_new(G_TYPE_OBJECT, ptr::null());
+            FileInfo::new(object as *mut NautilusFileInfo)
+        }
     }
 
     fn new_item() -> MenuItem {

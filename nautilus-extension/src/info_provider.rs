@@ -80,7 +80,11 @@ impl Drop for FileReference {
 impl FileInfo {
     /// Takes its own reference on `raw_file_info`, so the `FileInfo` stays valid
     /// after Nautilus releases the pointer it passed in.
-    pub fn new(raw_file_info: *mut NautilusFileInfo) -> FileInfo {
+    ///
+    /// # Safety
+    ///
+    /// `raw_file_info` must point to a Nautilus file that has not been freed.
+    pub unsafe fn new(raw_file_info: *mut NautilusFileInfo) -> FileInfo {
         FileInfo {
             attributes: HashMap::new(),
             reference: FileReference::new(raw_file_info),
@@ -388,8 +392,10 @@ mod tests {
 
     #[test]
     fn attributes_can_be_moved_out() {
-        let object = unsafe { g_object_new(G_TYPE_OBJECT, ptr::null()) };
-        let mut file_info = FileInfo::new(object as *mut NautilusFileInfo);
+        let mut file_info = unsafe {
+            let object = g_object_new(G_TYPE_OBJECT, ptr::null());
+            FileInfo::new(object as *mut NautilusFileInfo)
+        };
         file_info.add_attribute("name", "value");
 
         let attributes = file_info.attributes;
