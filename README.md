@@ -1,5 +1,7 @@
 # nautilus-extension-rs
 
+[![Build Status](https://github.com/talklittle/nautilus-extension-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/talklittle/nautilus-extension-rs/actions?query=workflow%3ACI)
+
 A safe Rust wrapper for the [libnautilus-extension](https://developer.gnome.org/libnautilus-extension/) C library.
 
 Create extensions to the GNOME Nautilus file browser (and Files in Ubuntu).
