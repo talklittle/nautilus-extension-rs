@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.1 (2026-12-26)
+
+* Added `MenuItem::on_activate()`. It takes a Rust closure that receives the files as a `Vec<FileInfo>`. The Vec has a single element (the current folder) for a background menu item.
+* Deprecated `MenuItem::set_activate_cb()`, `nautilus_menu_item_activate_cb!` and `nautilus_menu_background_activate_cb!`. Use `on_activate()` in new code.
+* Fixed `FileInfo` stale reference bug. A `FileInfo { .. }` struct literal no longer compiles; use `FileInfo::new()` instead. A pattern that destructures a `FileInfo` must now include `..`.
+* Fixed crash when a menu item is activated more than once.
+* Fixed crash with strings containing a NUL byte, by cutting at the NUL byte.
+* Fixed `FileInfo::get_uri()` and `get_uri_scheme()` to return an empty string instead of crashing when Nautilus returns NULL.
+* Fixed issue so a slow `InfoProvider::update_file_info()` no longer blocks the Nautilus UI.
+* Fixed memory leaks in `InfoProvider` updates, menus, and the `FileInfo` URI getters.
+* Worked around a Nautilus 3 bug that leaked every submenu item each time a menu was built.
+* Fixed a race where a cancelled update could still be reported. Apply `InfoProvider` results on the main thread.
+* Fixed Nautilus crash when a provider or menu callback panics. Now the provider returns no items, or the update is reported as failed.
+
 ## 0.8.0 (2022-07-27)
 
 * Fixed Clippy lint errors and warnings.
