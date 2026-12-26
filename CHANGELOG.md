@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0 (2026-12-26)
+
+* Updated gtk-rs dependencies to gtk-sys 0.19 and glib-sys 0.22, which still use GTK+ 3. Extensions that depend on gtk-rs crates directly must update them to matching versions.
+* Require GTK+ 3.22, GLib 2.56 and Rust 1.92.
+* Removed `MenuItem::set_activate_cb()`, `nautilus_menu_item_activate_cb!` and `nautilus_menu_background_activate_cb!`, which were deprecated in 0.8.1. Use `MenuItem::on_activate()` instead.
+* Changed `FileInfo::raw_file_info` from a public field to a read-only method. Use `file_info.raw_file_info()` to get the pointer.
+* Changed `FileInfo::new()` to an `unsafe fn`. The caller must pass a pointer to a valid Nautilus file.
+* Changed the `get_columns`, `get_file_items`, `get_background_items` and `get_pages` callback types in nautilus-extension-sys to `unsafe extern "C" fn`. Extensions that only use nautilus-extension need no changes for this.
+
 ## 0.8.1 (2026-12-26)
 
 * Added `MenuItem::on_activate()`. It takes a Rust closure that receives the files as a `Vec<FileInfo>`. The Vec has a single element (the current folder) for a background menu item.
