@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+  "nautilus-extension",
+  "nautilus-extension-sys",
   "nautilus-extension3",
   "nautilus-extension3-sys"
 ]

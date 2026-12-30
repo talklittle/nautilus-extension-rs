@@ -1,0 +1,18 @@
+[package]
+name = "nautilus-extension"
+version = "0.9.1"
+edition = "2021"
+rust-version = "1.92"
+authors = ["Andrew Shu <talklittle@gmail.com>"]
+description = "Deprecated: use nautilus-extension3 (GTK 3) or nautilus-extension4 (GTK 4)"
+repository = "https://github.com/talklittle/nautilus-extension-rs"
+keywords = ["nautilus", "bindings", "gnome", "ubuntu"]
+categories = ["api-bindings"]
+license = "GPL-3.0"
+readme = "README.md"
+
+[badges]
+maintenance = { status = "deprecated" }
+
+[dependencies]
+nautilus-extension3 = { path = "../nautilus-extension3", version = "0.9.1" }
