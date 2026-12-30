@@ -1,5 +1,5 @@
 [package]
-name = "nautilus-extension-sys"
+name = "nautilus-extension3-sys"
 version = "0.9.1"
 edition = "2021"
 rust-version = "1.92"
@@ -12,7 +12,7 @@ license = "GPL-3.0"
 readme = "README.md"
 
 [lib]
-name = "nautilus_extension_sys"
+name = "nautilus_extension3_sys"
 
 [dependencies]
 gio-sys = "0.22"

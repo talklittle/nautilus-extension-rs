@@ -7,7 +7,7 @@ extern crate gtk_sys as gtk_ffi;
 #[macro_use]
 extern crate lazy_static;
 extern crate libc;
-extern crate nautilus_extension_sys as nautilus_ffi;
+extern crate nautilus_extension3_sys as nautilus_ffi;
 
 pub use crate::column_provider::{Column, ColumnProvider};
 pub use crate::info_provider::{FileInfo, InfoProvider};
@@ -27,7 +27,7 @@ mod translate;
 macro_rules! nautilus_module {
     ($register_fn:ident) => {
         use std::sync::Mutex as NautilusExtensionMutex;
-        use nautilus_extension::lazy_static as nautilus_extension_lazy_static;
+        use $crate::lazy_static as nautilus_extension_lazy_static;
         nautilus_extension_lazy_static! {
             static ref MODULE_TYPE_LIST: NautilusExtensionMutex<Vec<GType>> = NautilusExtensionMutex::new(Vec::new());
         }
