@@ -263,10 +263,6 @@ macro_rules! info_provider_iface {
             })
             .unwrap_or(false);
 
-            if !should_update_file_info {
-                return NautilusOperationResult::NautilusOperationComplete;
-            }
-
             let state = Arc::new(Mutex::new(UpdateFileInfoOperationHandle {
                 skip_response: false,
             }));
@@ -280,6 +276,13 @@ macro_rules! info_provider_iface {
                 state,
                 failed: false,
             };
+
+            // Finish later even without an update, because Nautilus can discard the attributes
+            // from all providers if one provider completes immediately.
+            if !should_update_file_info {
+                pending.finish_on_main_thread();
+                return NautilusOperationResult::NautilusOperationInProgress;
+            }
 
             lazy_static! {
                 static ref UPDATE_LOCK: Mutex<()> = Mutex::new(());
@@ -439,6 +442,18 @@ mod tests {
         }
     }
 
+    struct DecliningProvider;
+
+    impl InfoProvider for DecliningProvider {
+        fn should_update_file_info(&self, _file_info: &FileInfo) -> bool {
+            false
+        }
+
+        fn update_file_info(&self, _file_info: &mut FileInfo) {
+            unreachable!()
+        }
+    }
+
     fn new_provider() -> (SerialProvider, Receiver<()>, Sender<()>) {
         let (started_sender, started) = channel();
         let (release, release_receiver) = channel();
@@ -493,6 +508,13 @@ mod tests {
 
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         started.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn declined_update_does_not_complete_immediately() {
+        set_info_provider_7(Box::new(DecliningProvider));
+
+        start_update(info_provider_update_file_info_7);
     }
 
     #[test]
