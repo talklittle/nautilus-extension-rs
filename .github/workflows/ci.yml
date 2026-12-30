@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep the version number equal to rust-version in both Cargo.toml files.
+        # Keep the version number equal to rust-version in the Cargo.toml files.
         rust: [stable, "1.92"]
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
