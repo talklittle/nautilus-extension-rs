@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.2 (unreleased)
+## 0.9.2 (2026-12-31)
 
 * Renamed the crates to `nautilus-extension3` and `nautilus-extension3-sys`, to make clear that they are for GTK 3. The API is the same as in `nautilus-extension` 0.9.1.
 * `nautilus-extension` and `nautilus-extension-sys` 0.9.2 are deprecated and only re-export the new crates.
