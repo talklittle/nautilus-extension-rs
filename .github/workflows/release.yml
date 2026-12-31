@@ -4,12 +4,10 @@ on:
     tags: ['v*']
 permissions: {}
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
-    environment: release
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,13 +20,28 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev
+      # Skip the deprecated crates, which stay at 0.9.2.
+      - name: Verify both crates
+        run: cargo publish -p nautilus-extension3-sys -p nautilus-extension3 --dry-run
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Authenticate with crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
-      # Verify both crates before uploading either, then upload
+      # Only upload, because the verify job builds the crates. Cargo uploads
       # nautilus-extension3-sys first.
-      # Skip the deprecated crates, which stay at 0.9.2.
       - name: Publish
-        run: cargo publish -p nautilus-extension3-sys -p nautilus-extension3
+        run: cargo publish -p nautilus-extension3-sys -p nautilus-extension3 --no-verify
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
