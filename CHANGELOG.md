@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.2 (unreleased)
+
+* Renamed the crates to `nautilus-extension3` and `nautilus-extension3-sys`, to make clear that they are for GTK 3. The API is the same as in `nautilus-extension` 0.9.1.
+* `nautilus-extension` and `nautilus-extension-sys` 0.9.2 are deprecated and only re-export the new crates.
+* For Nautilus 43 and later, use [nautilus-extension4](https://github.com/talklittle/nautilus-extension4-rs).
+* Fixed missing column values for files where `should_update_file_info()` returns `false`. Nautilus could discard the values that another extension had already set for the file.
+
 ## 0.9.1 (2026-12-26)
 
 * Added `InfoProvider::allow_parallel_updates()`. Return `true` to let `update_file_info()` run for several folders at once, so a slow folder doesn't delay the others. The default is still one call at a time.

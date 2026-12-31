@@ -1,6 +1,6 @@
 [package]
 name = "nautilus-extension3"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 rust-version = "1.92"
 authors = ["Andrew Shu <talklittle@gmail.com>"]
@@ -21,4 +21,4 @@ gobject-sys = "0.22"
 gtk-sys = "0.19"
 lazy_static = "1.5"
 libc = "0.2"
-nautilus-extension3-sys = { path = "../nautilus-extension3-sys", version = "0.9.1" }
+nautilus-extension3-sys = { path = "../nautilus-extension3-sys", version = "0.9.2" }

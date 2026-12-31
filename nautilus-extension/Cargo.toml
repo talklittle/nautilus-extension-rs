@@ -1,6 +1,6 @@
 [package]
 name = "nautilus-extension"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 rust-version = "1.92"
 authors = ["Andrew Shu <talklittle@gmail.com>"]
@@ -15,5 +15,5 @@ readme = "README.md"
 maintenance = { status = "deprecated" }
 
 [dependencies]
-nautilus-extension3 = { path = "../nautilus-extension3", version = "0.9.1" }
-nautilus-extension-sys = { path = "../nautilus-extension-sys", version = "0.9.1" }
+nautilus-extension3 = { path = "../nautilus-extension3", version = "0.9.2" }
+nautilus-extension-sys = { path = "../nautilus-extension-sys", version = "0.9.2" }
