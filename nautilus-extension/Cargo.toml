@@ -16,3 +16,4 @@ maintenance = { status = "deprecated" }
 
 [dependencies]
 nautilus-extension3 = { path = "../nautilus-extension3", version = "0.9.1" }
+nautilus-extension-sys = { path = "../nautilus-extension-sys", version = "0.9.1" }

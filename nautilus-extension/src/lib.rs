@@ -4,6 +4,9 @@
 
 pub use nautilus_extension3::*;
 
+// Import nothing, only so that Cargo doesn't report the dependency as unused.
+use nautilus_extension_sys as _;
+
 #[doc(hidden)]
 pub use nautilus_extension3::nautilus_module as __nautilus_module;
 
